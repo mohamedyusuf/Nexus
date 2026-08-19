@@ -12,6 +12,7 @@
   "dependencies": {
     "@vercel/blob": "^2.8.0",
     "clsx": "^2.1.1",
+    "exceljs": "^4.4.0",
     "lucide-react": "^0.511.0",
     "mammoth": "^1.9.1",
     "next": "^15.3.2",

@@ -1,26 +1,23 @@
 import { NextResponse } from "next/server";
-import { execFileSync } from "child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
-import path from "path";
 import { EXTRACTION_BATCH_SIZE } from "@/lib/extraction";
 import { extractionRowFromEmployee } from "@/lib/cv-analysis";
 import { compileSourceAudit, skippedFromAudit, uniqueEmployeesByFirstSeen } from "@/lib/audit";
+import { buildExtractionWorkbook, extractionDownloadHeaders } from "@/lib/export-extraction";
 import { persistenceMode } from "@/lib/persistence";
 import { listAudit, listEmployees, listJobs } from "@/lib/store";
 
-export async function GET(request: Request) {
-  const { searchParams } = new URL(request.url);
-  const format = searchParams.get("format") ?? "json";
-  const source = searchParams.get("source") ?? "";
+export const runtime = "nodejs";
+
+async function buildPayload(source: string) {
   let employees = await listEmployees();
-  if (source) employees = employees.filter((e) => e.source === source);
+  if (source) employees = employees.filter((employee) => employee.source === source);
 
   const uniqueEmployees = uniqueEmployeesByFirstSeen(employees);
-  const rows = uniqueEmployees.map((emp) => extractionRowFromEmployee(emp));
+  const rows = uniqueEmployees.map((employee) => extractionRowFromEmployee(employee));
   const audit = compileSourceAudit(employees, await listJobs(), await listAudit());
   const skipped = skippedFromAudit(audit);
-  const payload = {
+
+  return {
     asOf: "2026-07-09",
     batchSize: EXTRACTION_BATCH_SIZE,
     total: rows.length,
@@ -30,20 +27,35 @@ export async function GET(request: Request) {
     skipped,
     persistence: persistenceMode(),
   };
+}
+
+export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url);
+  const format = searchParams.get("format") ?? "json";
+  const source = searchParams.get("source") ?? "";
+  const payload = await buildPayload(source);
 
   if (format === "xlsx") {
-    const dir = mkdtempSync(path.join(tmpdir(), "nexus-extract-"));
-    const jsonPath = path.join(dir, "rows.json");
-    const xlsxPath = path.join(dir, "Data Extraction Sheet.xlsx");
-    writeFileSync(jsonPath, JSON.stringify(payload));
-    execFileSync("python3", [path.join(process.cwd(), "scripts/export_extraction.py"), jsonPath, xlsxPath]);
-    const buf = readFileSync(xlsxPath);
-    return new NextResponse(buf, {
-      headers: {
-        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "Content-Disposition": 'attachment; filename="Data Extraction Sheet.xlsx"',
-      },
-    });
+    if (!payload.rows.length) {
+      return NextResponse.json(
+        {
+          error:
+            "No extraction data on server. On Vercel without Blob storage, use Download Excel on the Data Extraction page after uploading CVs.",
+        },
+        { status: 400 },
+      );
+    }
+
+    try {
+      const buffer = await buildExtractionWorkbook(payload);
+      return new NextResponse(new Uint8Array(buffer), { headers: extractionDownloadHeaders() });
+    } catch (error) {
+      console.error("[extraction xlsx]", error);
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : "Failed to export Excel file." },
+        { status: 500 },
+      );
+    }
   }
 
   return NextResponse.json(payload);

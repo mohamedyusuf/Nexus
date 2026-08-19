@@ -152,6 +152,7 @@ export async function fetchExtraction(source = "") {
     audit?: import("./types").SourceAuditEntry[];
     skipped?: { fileName: string; reason: string }[];
     persistence?: PersistenceMode;
+    fromBrowserCache?: boolean;
   }>(`/api/extraction?${params}`);
 
   const mode = response.persistence ?? (await getPersistenceMode());
@@ -179,8 +180,49 @@ export async function fetchExtraction(source = "") {
     total: rows.length,
     uniqueCount: rows.length,
     audit: workforce.audit.length ? workforce.audit : extractionCache.audit.length ? extractionCache.audit : response.audit ?? [],
+    skipped: response.skipped ?? [],
     fromBrowserCache: true as const,
   };
+}
+
+function triggerBrowserDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+export async function downloadExtractionExcel(source = "") {
+  const data = await fetchExtraction(source);
+  if (!data.rows.length) {
+    throw new Error("No extracted rows to export. Upload CVs first.");
+  }
+
+  const res = await fetch("/api/extraction/export", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      rows: data.rows,
+      audit: data.audit ?? [],
+      skipped: data.skipped ?? [],
+    }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    let message = text;
+    try {
+      const json = JSON.parse(text) as { error?: string };
+      if (json.error) message = json.error;
+    } catch {
+      /* plain text */
+    }
+    throw new Error(message || "Excel export failed.");
+  }
+
+  triggerBrowserDownload(await res.blob(), "Data Extraction Sheet.xlsx");
 }
 
 export async function clearAllData() {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { fetchExtraction, ensureSeeded } from "@/lib/client";
+import { downloadExtractionExcel, fetchExtraction, ensureSeeded } from "@/lib/client";
 import { readExtractionCache, clearExtractionCache } from "@/lib/extraction-cache";
 import type { ExtractionRow } from "@/lib/extraction";
 import { EXTRACTION_BATCH_SIZE, EXTRACTION_DISPLAY_HEADERS, splitTrainingItems } from "@/lib/extraction";
@@ -52,6 +52,8 @@ export default function ExtractionPage() {
   const [q, setQ] = useState("");
   const [source, setSource] = useState("");
   const [batch, setBatch] = useState(1);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
 
   async function load(nextSource = source) {
     await ensureSeeded();
@@ -101,14 +103,26 @@ export default function ExtractionPage() {
               : "Talent-analyst extract as of 9 July 2026. Years of experience sum full-time roles only. Training lists professional certifications. Unique profiles are shown 15 at a time."
         }
         actions={
-          <a
-            href={`/api/extraction?format=xlsx${source ? `&source=${source}` : ""}`}
-            className="border border-gold bg-gold/10 px-4 py-2 text-sm text-gold"
+          <button
+            type="button"
+            disabled={exporting || !rows.length}
+            onClick={() => {
+              setExportError("");
+              setExporting(true);
+              void downloadExtractionExcel(source)
+                .catch((error) => {
+                  setExportError(error instanceof Error ? error.message : "Excel export failed.");
+                })
+                .finally(() => setExporting(false));
+            }}
+            className="border border-gold bg-gold/10 px-4 py-2 text-sm text-gold disabled:opacity-50"
           >
-            Download Excel
-          </a>
+            {exporting ? "Exporting…" : "Download Excel"}
+          </button>
         }
       />
+
+      {exportError ? <p className="mb-4 text-sm text-rose">{exportError}</p> : null}
 
       <div className="mb-4 flex flex-wrap gap-3">
         <input
