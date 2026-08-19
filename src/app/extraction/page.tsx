@@ -1,0 +1,242 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { api, ensureSeeded } from "@/lib/client";
+import type { ExtractionRow } from "@/lib/extraction";
+import { EXTRACTION_BATCH_SIZE, EXTRACTION_DISPLAY_HEADERS, splitTrainingItems } from "@/lib/extraction";
+import type { SourceAuditEntry } from "@/lib/types";
+import { PageHeader } from "@/components/ui";
+
+type SkippedFile = { fileName: string; reason: string };
+
+type Response = {
+  asOf?: string;
+  batchSize?: number;
+  total: number;
+  uniqueCount?: number;
+  rows: ExtractionRow[];
+  audit?: SourceAuditEntry[];
+  skipped?: SkippedFile[];
+};
+
+function TrainingCell({ value }: { value: string }) {
+  const items = splitTrainingItems(value);
+
+  if (!items.length) {
+    return <span className="text-[12px] text-muted">None listed</span>;
+  }
+
+  return (
+    <ul className="space-y-1.5">
+      {items.map((item, index) => (
+        <li key={`${item}-${index}`} className="flex gap-2 text-[12px] leading-snug text-ink">
+          <span className="mt-[6px] h-1 w-1 shrink-0 bg-gold" />
+          <span className="min-w-0 break-words whitespace-normal">{item}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function auditLabel(entry: SourceAuditEntry): string {
+  if (entry.status === "unique") return "Unique";
+  if (entry.status === "duplicate") return `Duplicate of ${entry.duplicateOf || entry.candidateName || "Unknown"}`;
+  return `Skipped — ${entry.reason || "Technical error"}`;
+}
+
+export default function ExtractionPage() {
+  const [data, setData] = useState<Response | null>(null);
+  const [q, setQ] = useState("");
+  const [source, setSource] = useState("");
+  const [batch, setBatch] = useState(1);
+
+  async function load(nextSource = source) {
+    await ensureSeeded();
+    const params = new URLSearchParams();
+    if (nextSource) params.set("source", nextSource);
+    setData(await api<Response>(`/api/extraction?${params}`));
+    setBatch(1);
+  }
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const rows = useMemo(() => {
+    const query = q.trim().toLowerCase();
+    if (!query || !data) return data?.rows ?? [];
+    return data.rows.filter((row) =>
+      [row.name, row.employer, row.department, row.position, row.training].join(" ").toLowerCase().includes(query),
+    );
+  }, [data, q]);
+
+  const batchSize = data?.batchSize ?? EXTRACTION_BATCH_SIZE;
+  const totalBatches = Math.max(1, Math.ceil(rows.length / batchSize));
+  const safeBatch = Math.min(batch, totalBatches);
+  const start = (safeBatch - 1) * batchSize;
+  const visible = rows.slice(start, start + batchSize);
+  const remaining = Math.max(0, rows.length - start - visible.length);
+  const audit = data?.audit ?? [];
+  const skipped = data?.skipped ?? [];
+
+  return (
+    <div>
+      <PageHeader
+        kicker="Data Extraction"
+        title="CV extraction sheet"
+        subtitle="Talent-analyst extract as of 9 July 2026. Years of experience sum full-time roles only. Training lists professional certifications. Unique profiles are shown 15 at a time."
+        actions={
+          <a
+            href={`/api/extraction?format=xlsx${source ? `&source=${source}` : ""}`}
+            className="border border-gold bg-gold/10 px-4 py-2 text-sm text-gold"
+          >
+            Download Excel
+          </a>
+        }
+      />
+
+      <div className="mb-4 flex flex-wrap gap-3">
+        <input
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setBatch(1);
+          }}
+          placeholder="Search extracted rows…"
+          className="min-w-[240px] flex-1 border border-line bg-surface px-3 py-2 text-sm outline-none focus:border-gold"
+        />
+        {[
+          ["", "All"],
+          ["known-cv", "Submitted CVs"],
+          ["upload", "Uploaded CVs"],
+          ["demo", "Modelled"],
+        ].map(([value, label]) => (
+          <button
+            key={value}
+            onClick={() => {
+              setSource(value);
+              load(value);
+            }}
+            className={`border px-3 py-1 text-[12px] ${source === value ? "border-gold text-gold" : "border-line text-muted"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="panel mb-4 max-h-80 overflow-auto">
+        <div className="sticky top-0 border-b border-line bg-surface-2 px-4 py-3 text-[11px] uppercase tracking-[0.08em] text-muted">
+          Source audit · {audit.length.toLocaleString()} files
+        </div>
+        {audit.length ? (
+          <ol className="divide-y divide-line/70 text-[13px]">
+            {audit.map((entry, index) => (
+              <li key={`${entry.fileName}-${index}`} className="flex gap-3 px-4 py-2">
+                <span className="w-8 shrink-0 text-muted">{index + 1}.</span>
+                <span className="min-w-0 flex-1 break-all">{entry.fileName}</span>
+                <span className={entry.status === "unique" ? "shrink-0 text-gold" : "shrink-0 text-muted"}>
+                  {auditLabel(entry)}
+                </span>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="px-4 py-8 text-center text-sm text-muted">No source files yet. Upload CVs to build the audit.</p>
+        )}
+      </div>
+
+      <div className="panel overflow-auto">
+        <table className="w-full min-w-[1200px] text-left text-[13px]">
+          <colgroup>
+            <col className="w-[160px]" />
+            <col className="w-[180px]" />
+            <col className="w-[130px]" />
+            <col className="w-[190px]" />
+            <col className="w-[110px]" />
+            <col />
+          </colgroup>
+          <thead className="sticky top-0 z-10 bg-surface-2 text-[11px] uppercase tracking-[0.08em] text-muted">
+            <tr>
+              {EXTRACTION_DISPLAY_HEADERS.map((header) => (
+                <th
+                  key={header.key}
+                  title={header.full}
+                  className="whitespace-nowrap px-4 py-3 font-normal"
+                >
+                  {header.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {visible.length ? (
+              visible.map((row, idx) => (
+                <tr key={`${row.name}-${start + idx}`} className="border-t border-line/70 align-top hover:bg-surface-2/40">
+                  <td className="px-4 py-3 font-medium">{row.name}</td>
+                  <td className="px-4 py-3">{row.employer}</td>
+                  <td className="px-4 py-3">{row.department}</td>
+                  <td className="px-4 py-3">{row.position}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-gold">{row.years}</td>
+                  <td className="min-w-[380px] max-w-[560px] px-4 py-3">
+                    <TrainingCell value={row.training} />
+                  </td>
+                </tr>
+              ))
+            ) : (
+              <tr>
+                <td colSpan={6} className="px-4 py-12 text-center text-sm text-muted">
+                  No extracted rows yet. Upload CVs to populate this sheet.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-3 text-[12px] text-muted">
+          <span>
+            Batch {safeBatch} Complete. {remaining} unique files remaining.
+            {remaining > 0 ? " Please type 'Continue' to receive the next batch." : ""}
+          </span>
+          <div className="flex items-center gap-2">
+            {safeBatch > 1 ? (
+              <button
+                type="button"
+                className="border border-line px-3 py-1 text-muted hover:border-gold hover:text-gold"
+                onClick={() => setBatch((value) => Math.max(1, value - 1))}
+              >
+                Previous
+              </button>
+            ) : null}
+            {remaining > 0 ? (
+              <button
+                type="button"
+                className="border border-gold bg-gold/10 px-3 py-1 text-gold"
+                onClick={() => setBatch((value) => value + 1)}
+              >
+                Continue
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      <div className="panel mt-4">
+        <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-[0.08em] text-muted">
+          Skipped files report
+        </div>
+        {skipped.length ? (
+          <ul className="divide-y divide-line/70 text-[13px]">
+            {skipped.map((entry, index) => (
+              <li key={`${entry.fileName}-${index}`} className="px-4 py-3">
+                <div className="font-medium">{entry.fileName}</div>
+                <div className="mt-1 text-rose">{entry.reason}</div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="px-4 py-6 text-sm text-muted">No files skipped due to technical errors.</p>
+        )}
+      </div>
+    </div>
+  );
+}

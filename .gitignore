@@ -1,0 +1,19 @@
+node_modules
+.next
+out
+.DS_Store
+*.log
+.env
+.env.local
+tsconfig.tsbuildinfo
+
+# Runtime data
+data/store.json
+
+# Candidate CVs and bulk extracts — keep local, do not publish
+CV/
+Test for Joe/
+Test for Joe copy/
+*.zip
+*.pdf
+*.docx
