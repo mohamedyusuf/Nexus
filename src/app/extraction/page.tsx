@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api, ensureSeeded } from "@/lib/client";
-import { readExtractionCache } from "@/lib/extraction-cache";
+import { readExtractionCache, clearExtractionCache } from "@/lib/extraction-cache";
 import type { ExtractionRow } from "@/lib/extraction";
 import { EXTRACTION_BATCH_SIZE, EXTRACTION_DISPLAY_HEADERS, splitTrainingItems } from "@/lib/extraction";
 import type { SourceAuditEntry } from "@/lib/types";
@@ -18,8 +18,6 @@ type Response = {
   rows: ExtractionRow[];
   audit?: SourceAuditEntry[];
   skipped?: SkippedFile[];
-  llmExtraction?: boolean;
-  llmModel?: string | null;
   persistence?: "blob" | "file" | "memory";
   fromBrowserCache?: boolean;
 };
@@ -63,7 +61,8 @@ export default function ExtractionPage() {
 
     if (!response.rows.length) {
       const cache = readExtractionCache();
-      if (cache.rows.length) {
+      // Only fall back to browser cache on Vercel without Blob (no real persistence).
+      if (response.persistence === "memory" && cache.rows.length) {
         setData({
           ...response,
           rows: cache.rows,
@@ -75,6 +74,7 @@ export default function ExtractionPage() {
         setBatch(1);
         return;
       }
+      if (cache.rows.length) clearExtractionCache();
     }
 
     setData(response);
@@ -113,9 +113,7 @@ export default function ExtractionPage() {
             ? "Showing extraction data saved in your browser (Vercel server storage is not configured). Add BLOB_READ_WRITE_TOKEN on Vercel for shared persistence."
             : data?.persistence === "memory"
               ? "Server has no persistent storage — upload CVs again or configure Vercel Blob (BLOB_READ_WRITE_TOKEN)."
-              : data?.llmExtraction
-                ? `OpenRouter AI extraction (${data.llmModel ?? "enabled"}) + regex validation. As of 9 July 2026. Unique profiles shown 15 at a time.`
-                : "Talent-analyst extract as of 9 July 2026. Years of experience sum full-time roles only. Training lists professional certifications. Unique profiles are shown 15 at a time."
+              : "Talent-analyst extract as of 9 July 2026. Years of experience sum full-time roles only. Training lists professional certifications. Unique profiles are shown 15 at a time."
         }
         actions={
           <a

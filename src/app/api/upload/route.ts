@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
 import { analyzeParsedCv } from "@/lib/analyzer";
 import { candidateKeys } from "@/lib/person-name";
-import { extractTextFromFile, parseCvTextAsync } from "@/lib/parser";
-import { isOpenRouterEnabled } from "@/lib/openrouter";
+import { extractTextFromFile, parseCvText } from "@/lib/parser";
 import {
   appendAudit,
   findDuplicateEmployee,
@@ -15,26 +14,22 @@ import { persistenceMode } from "@/lib/persistence";
 import { buildStrategy } from "@/lib/strategy";
 import {
   formatBytes,
-  MAX_SINGLE_FILE_BYTES,
-  MAX_UPLOAD_PAYLOAD_BYTES,
   totalFileBytes,
+  uploadLimits,
 } from "@/lib/upload-limits";
 import type { Employee, SourceAuditEntry, UploadJob } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-const MAX_BATCH = 1;
-
 export async function GET() {
-  const llm = isOpenRouterEnabled();
+  const limits = uploadLimits();
   return NextResponse.json({
-    llmExtraction: llm,
-    batchSize: 1,
-    maxBatch: MAX_BATCH,
-    maxPayloadBytes: MAX_UPLOAD_PAYLOAD_BYTES,
-    maxFileBytes: MAX_SINGLE_FILE_BYTES,
-    serverless: Boolean(process.env.VERCEL),
+    batchSize: limits.maxBatch,
+    maxBatch: limits.maxBatch,
+    maxPayloadBytes: limits.maxPayloadBytes,
+    maxFileBytes: limits.maxSingleFileBytes,
+    serverless: limits.serverless,
     persistence: persistenceMode(),
   });
 }
@@ -45,30 +40,42 @@ export async function POST(request: Request) {
   const form = await request.formData();
   const files = form.getAll("files").filter((f): f is File => f instanceof File);
 
+  const limits = uploadLimits();
+
   if (!files.length && !finalize) {
     return NextResponse.json({ error: "No files uploaded" }, { status: 400 });
   }
-  if (files.length > MAX_BATCH) {
+  if (files.length > limits.maxBatch) {
     return NextResponse.json(
-      { error: `Upload at most ${MAX_BATCH} file(s) per request on serverless (Vercel limit).` },
+      {
+        error: limits.serverless
+          ? `Upload at most ${limits.maxBatch} file(s) per request on Vercel (4.5 MB limit).`
+          : `Upload at most ${limits.maxBatch} file(s) per request.`,
+      },
       { status: 413 },
     );
   }
 
   const payloadBytes = totalFileBytes(files);
-  if (payloadBytes > MAX_UPLOAD_PAYLOAD_BYTES) {
+  if (payloadBytes > limits.maxPayloadBytes) {
     return NextResponse.json(
       {
-        error: `Request too large (${formatBytes(payloadBytes)}). Vercel limit is ${formatBytes(MAX_UPLOAD_PAYLOAD_BYTES)} — upload one CV at a time.`,
+        error: limits.serverless
+          ? `Request too large (${formatBytes(payloadBytes)}). Vercel limit is ${formatBytes(limits.maxPayloadBytes)} — upload one CV at a time.`
+          : `Request too large (${formatBytes(payloadBytes)}). Max ${formatBytes(limits.maxPayloadBytes)} per request.`,
       },
       { status: 413 },
     );
   }
 
   for (const file of files) {
-    if (file.size > MAX_SINGLE_FILE_BYTES) {
+    if (file.size > limits.maxSingleFileBytes) {
       return NextResponse.json(
-        { error: `${file.name} is ${formatBytes(file.size)} — max ${formatBytes(MAX_SINGLE_FILE_BYTES)} per file on Vercel.` },
+        {
+          error: limits.serverless
+            ? `${file.name} is ${formatBytes(file.size)} — max ${formatBytes(limits.maxSingleFileBytes)} per file on Vercel.`
+            : `${file.name} is ${formatBytes(file.size)} — max ${formatBytes(limits.maxSingleFileBytes)} per file.`,
+        },
         { status: 413 },
       );
     }
@@ -94,7 +101,7 @@ export async function POST(request: Request) {
         throw new Error("No extractable text (empty or image-only file)");
       }
       job.status = "analyzing";
-      const parsed = await parseCvTextAsync(text, file.name);
+      const parsed = parseCvText(text, file.name);
       const candidateName = parsed.extraction?.name || parsed.name;
       const existing = await findDuplicateEmployee(candidateName, parsed.email);
       const keys = candidateKeys(candidateName, parsed.email);
@@ -135,7 +142,6 @@ export async function POST(request: Request) {
           skills: parsed.skills,
           analysis: analyzeParsedCv(parsed),
           extraction: parsed.extraction!,
-          llmEnhanced: parsed.llmEnhanced,
           createdAt: now,
           updatedAt: now,
         };
@@ -174,7 +180,6 @@ export async function POST(request: Request) {
     processed: created.length,
     skipped: results.filter((j) => j.status === "skipped").length,
     failed: results.filter((j) => j.status === "error").length,
-    llmExtraction: isOpenRouterEnabled(),
     persistence: persistenceMode(),
     extractions: created.map((employee) => ({
       fileName: employee.fileName,

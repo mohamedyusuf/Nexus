@@ -6,7 +6,6 @@ import { SKILL_TAXONOMY } from "./framework";
 import { EXPERIENCE_AS_OF, buildExtraction, extractYearsOfExperience } from "./extraction";
 import type { ExtractionRow } from "./extraction";
 import { cleanPersonName, isIdToken, isLikelyPersonName, nameFromEmailLocal, nameFromFileName, normalizeNameLine, pickBestPersonName } from "./person-name";
-import { enhanceExtractionWithLlm } from "./llm-extraction";
 import type { Department, Seniority, SkillScore } from "./types";
 
 export interface ParsedCv {
@@ -50,15 +49,18 @@ function unique(items: string[]) {
 }
 
 function inferYears(text: string): number {
-  const years = [...text.matchAll(/\b(19|20)\d{2}\b/g)].map((m) => Number(m[0]));
-  if (years.length >= 2) {
-    const span = Math.max(...years) - Math.min(...years);
-    if (span > 0 && span < 45) return Math.min(span, 30);
-  }
-  const ranges = [...text.matchAll(YEAR_RANGE_RE)];
+  const fromRanges = extractYearsOfExperience(text, 0);
+  if (fromRanges > 0) return fromRanges;
+
+  const stated = [...text.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*years?(?:\s+in|\s+of)?(?:\s+professional)?(?:\s+(?:experience|banking|sales|customer|service))?/gi)]
+    .map((m) => Number(m[1]))
+    .filter((n) => n >= 0.5 && n < 40);
+  if (stated.length) return Math.round(Math.max(...stated) * 10) / 10;
+
+  const ranges = [...text.matchAll(YEAR_RANGE_RE)].map((r) => Number(r[1])).filter((y) => y >= 2000);
   if (ranges.length) {
-    const start = Math.min(...ranges.map((r) => Number(r[1])));
-    return Math.min(Math.max(EXPERIENCE_AS_OF.getFullYear() - start, 1), 30);
+    const start = Math.min(...ranges);
+    return Math.min(Math.max(EXPERIENCE_AS_OF.getFullYear() - start, 1), 25);
   }
   return 2;
 }
@@ -284,23 +286,6 @@ export function parseCvText(text: string, fileName?: string): ParsedCv {
   parsed.currentTitle = parsed.extraction.position === "N/A" ? parsed.currentTitle : parsed.extraction.position;
   parsed.yearsExperience = Number(parsed.extraction.years.replace(/[^\d.]/g, "")) || parsed.yearsExperience;
   return parsed;
-}
-
-export async function parseCvTextAsync(
-  text: string,
-  fileName?: string,
-): Promise<ParsedCv & { llmEnhanced?: boolean; llmError?: string }> {
-  const parsed = parseCvText(text, fileName);
-  if (!parsed.extraction) return parsed;
-
-  const { row, llmEnhanced, error } = await enhanceExtractionWithLlm(text, fileName, parsed.extraction);
-  parsed.extraction = row;
-  parsed.name = row.name;
-  if (row.employer !== "N/A") parsed.currentEmployer = row.employer;
-  if (row.position !== "N/A") parsed.currentTitle = row.position;
-  parsed.yearsExperience = Number(row.years.replace(/[^\d.]/g, "")) || parsed.yearsExperience;
-
-  return { ...parsed, llmEnhanced, llmError: error };
 }
 
 export async function extractTextFromFile(file: File): Promise<string> {
