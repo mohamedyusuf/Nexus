@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Newsreader } from "next/font/google";
-import { AppShell } from "@/components/AppShell";
+import { LayoutShell } from "@/components/LayoutShell";
 import { STRIP_EXT_ATTRS_SCRIPT } from "@/lib/strip-ext-script";
 import "./globals.css";
 
@@ -27,7 +27,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script dangerouslySetInnerHTML={{ __html: STRIP_EXT_ATTRS_SCRIPT }} />
       </head>
       <body className={`${geist.variable} ${newsreader.variable} antialiased`} suppressHydrationWarning>
-        <AppShell>{children}</AppShell>
+        <LayoutShell>{children}</LayoutShell>
       </body>
     </html>
   );

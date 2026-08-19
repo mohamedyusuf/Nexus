@@ -1,4 +1,6 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { isValidSession, SESSION_COOKIE } from "@/lib/auth";
 import { persistenceMode } from "@/lib/persistence";
 import { expandWorkforce, seedPlatform } from "@/lib/seed";
 import { listEmployees, readStore, resetStore } from "@/lib/store";
@@ -11,6 +13,10 @@ export async function POST(request: Request) {
   };
 
   if (body.action === "reset") {
+    const jar = await cookies();
+    if (!isValidSession(jar.get(SESSION_COOKIE)?.value)) {
+      return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+    }
     await resetStore();
     return NextResponse.json({ ok: true, total: 0 });
   }

@@ -30,10 +30,8 @@ export async function ensureSeeded() {
 }
 
 export async function clearAllData() {
-  await api<{ ok: boolean; total: number }>("/api/seed", {
+  await api<{ ok: boolean; total: number }>("/api/auth/clear-data", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "reset" }),
   });
   if (typeof window !== "undefined") {
     const { clearExtractionCache } = await import("./extraction-cache");

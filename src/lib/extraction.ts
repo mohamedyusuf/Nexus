@@ -239,8 +239,13 @@ const PROFESSIONAL_ISSUER =
   /egyptian banking institute|\bebi\b|cisi|coursera|udemy|datacamp|udacity|\bedx\b|global knowledge|yat\b|financial regulatory|fra\b|libf|pmi\b|isaca|isc2/i;
 
 function parseDateToken(token: string, asOf = EXPERIENCE_AS_OF): Date | null {
-  const t = token.trim().replace(/,/g, " ").replace(/\.$/, "");
+  const t = token.trim().replace(/,/g, " ").replace(/[()]/g, "").replace(/\.$/, "");
   if (/^(present|current|now|till now|till date|to date|recent|ongoing)$/i.test(t)) return asOf;
+  const dmy = t.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
+  if (dmy) {
+    const date = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+    return date > asOf ? asOf : date;
+  }
   const mmYYYY = t.match(/^(\d{2})\/(\d{4})$/);
   if (mmYYYY) {
     const date = new Date(Number(mmYYYY[2]), Number(mmYYYY[1]) - 1, 1);
@@ -370,7 +375,7 @@ export function extractYearsOfExperience(text: string, fallback = 0): number {
   }
 
   const fromTillRe =
-    /\bfrom\s+\(?(\d{1,2}\s*\/\s*\d{4}|\d{4})\)?\s+till\s+(?:now|present|current|\d{1,2}\s*\/\s*\d{4})\b/gi;
+    /\bfrom\s+\(?(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{1,2}\s*\/\s*\d{4}|\d{4})\)?\s+(?:till\s+(?:now|present|current)|present|current|now)\b/gi;
   for (const match of body.matchAll(fromTillRe)) {
     const start = parseDateToken(match[1].replace(/\s+/g, ""));
     const endToken = match[0].match(/till\s+(\d{1,2}\s*\/\s*\d{4}|now|present|current)/i)?.[1] ?? "present";
@@ -510,7 +515,8 @@ function cleanJobTitle(line: string): string {
     .replace(/^[A-Z][a-z]+(?:\s+(?:El[- ]?)?[A-Z][a-z'-]+){0,4}\s+(?=AVP|Assistant Vice President|Head of|Senior|Personal|Private|Relationship|SME|Call Center)/i, "")
     .replace(/^[A-Z]{2,}\s+[A-Z][a-z]+(?:\s+[A-Z][a-z'-]+){0,2}\s+(?=AVP|Head of)/i, "")
     .replace(/^I WORK(?:ED)? AS AN?\s+/i, "")
-    .replace(/^I WORK(?:ED)? AT\s+/i, "");
+    .replace(/^I WORK(?:ED)? AT\s+/i, "")
+    .replace(/^works as\s+/i, "");
   const parenTitle = stripped.match(/\(([^)]+(?:manager|officer|agent|analyst|head|leader|representative|specialist|banker|director|advisor|planner|coordinator|accountant)[^)]*)\)/i);
   const title = normalizePositionTitle(
     (parenTitle ? parenTitle[1].replace(/[`'"]/g, "") : stripped)
@@ -527,6 +533,12 @@ function cleanJobTitle(line: string): string {
   if (/^customer services:?$/i.test(title)) return "Customer Service Representative";
   if (/^accounts receivable accountant and human resources specialist$/i.test(title)) {
     return "AR Accountant & HR Specialist";
+  }
+  if (/^accountant,\s*admin assistant(?:\s*&\s*stock manager)?$/i.test(title)) {
+    return "Accountant";
+  }
+  if (/,\s*admin assistant\s*&\s*stock manager$/i.test(title) && /^accountant/i.test(title)) {
+    return "Accountant";
   }
   return title;
 }
@@ -1115,14 +1127,19 @@ export function parseExperienceRoles(text: string): ParsedExperienceRole[] {
       continue;
     }
 
-    if (i + 2 < lines.length && resolveCompany(line) && isPotentialJobTitle(lines[i + 1]) && lineHasDateRange(lines[i + 2])) {
-      pushRole(roles, {
-        title: cleanJobTitle(lines[i + 1]),
-        company: companyFromJobContext(line),
-        isPresent: lineHasPresent(lines[i + 2]),
-      });
-      i += 3;
-      continue;
+    if (i + 2 < lines.length && resolveCompany(line) && lineHasDateRange(lines[i + 2])) {
+      const nextLine = lines[i + 1];
+      const worksAsNext = nextLine.match(/^works as\s+(.+)$/i);
+      const title = cleanJobTitle(worksAsNext ? worksAsNext[1] : nextLine);
+      if (title) {
+        pushRole(roles, {
+          title,
+          company: companyFromJobContext(line) || resolveCompany(line),
+          isPresent: lineHasPresent(lines[i + 2]),
+        });
+        i += 3;
+        continue;
+      }
     }
 
     if (!isPotentialJobTitle(line)) {

@@ -1,19 +1,23 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { useState } from "react";
 import {
   BriefcaseBusiness,
   Building2,
+  DatabaseZap,
   FileSpreadsheet,
   FileUp,
   Gauge,
   GitCompare,
   Layers3,
+  LogOut,
   Route,
   ScrollText,
   Users,
 } from "lucide-react";
+import { clearAllData } from "@/lib/client";
 
 const NAV = [
   { href: "/", label: "Command Center", icon: Gauge },
@@ -29,6 +33,31 @@ const NAV = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const [clearing, setClearing] = useState(false);
+
+  async function onLogout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    router.replace("/login");
+    router.refresh();
+  }
+
+  async function onClearData() {
+    if (
+      !window.confirm(
+        "Delete all CVs, workforce records, and cached extraction data? This cannot be undone.",
+      )
+    ) {
+      return;
+    }
+    setClearing(true);
+    try {
+      await clearAllData();
+      window.location.href = "/";
+    } finally {
+      setClearing(false);
+    }
+  }
 
   return (
     <div className="min-h-screen bg-bg text-ink">
@@ -70,9 +99,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             );
           })}
         </nav>
-        <div className="border-t border-line px-5 py-4 text-[11px] text-muted">
-          Meridian Commercial Bank
-          <div className="mt-1 text-gold/80">Confidential · HR & L&D</div>
+        <div className="border-t border-line px-3 py-4">
+          <button
+            type="button"
+            onClick={onClearData}
+            disabled={clearing}
+            className="flex w-full items-center gap-3 px-3 py-2 text-[12px] text-muted hover:bg-surface/70 hover:text-amber disabled:opacity-50"
+          >
+            <DatabaseZap size={15} />
+            {clearing ? "Clearing…" : "Clear all data"}
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="mt-1 flex w-full items-center gap-3 px-3 py-2 text-[12px] text-muted hover:bg-surface/70 hover:text-ink"
+          >
+            <LogOut size={15} />
+            Sign out
+          </button>
+          <div className="mt-3 px-3 text-[11px] text-muted">
+            Meridian Commercial Bank
+            <div className="mt-1 text-gold/80">Confidential · HR & L&D</div>
+          </div>
         </div>
       </aside>
       <main className="ml-[248px] min-h-screen">
