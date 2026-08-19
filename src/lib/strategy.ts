@@ -2,7 +2,7 @@ import { DEPARTMENTS } from "./types";
 import type { BankStrategy, Employee } from "./types";
 import { saveStrategy } from "./store";
 
-export function buildStrategy(employees: Employee[]): BankStrategy {
+export async function buildStrategy(employees: Employee[]): Promise<BankStrategy> {
   const workforceSize = employees.length;
   const avgReadiness = workforceSize
     ? Math.round(employees.reduce((s, e) => s + e.analysis.readinessScore, 0) / workforceSize)

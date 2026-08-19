@@ -124,6 +124,7 @@ export interface Employee {
   skills: SkillScore[];
   analysis: AnalysisResult;
   extraction: ExtractionRow;
+  llmEnhanced?: boolean;
   createdAt: string;
   updatedAt: string;
 }

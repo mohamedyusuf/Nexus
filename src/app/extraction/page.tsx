@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api, ensureSeeded } from "@/lib/client";
+import { readExtractionCache } from "@/lib/extraction-cache";
 import type { ExtractionRow } from "@/lib/extraction";
 import { EXTRACTION_BATCH_SIZE, EXTRACTION_DISPLAY_HEADERS, splitTrainingItems } from "@/lib/extraction";
 import type { SourceAuditEntry } from "@/lib/types";
@@ -17,6 +18,10 @@ type Response = {
   rows: ExtractionRow[];
   audit?: SourceAuditEntry[];
   skipped?: SkippedFile[];
+  llmExtraction?: boolean;
+  llmModel?: string | null;
+  persistence?: "blob" | "file" | "memory";
+  fromBrowserCache?: boolean;
 };
 
 function TrainingCell({ value }: { value: string }) {
@@ -54,7 +59,25 @@ export default function ExtractionPage() {
     await ensureSeeded();
     const params = new URLSearchParams();
     if (nextSource) params.set("source", nextSource);
-    setData(await api<Response>(`/api/extraction?${params}`));
+    const response = await api<Response>(`/api/extraction?${params}`);
+
+    if (!response.rows.length) {
+      const cache = readExtractionCache();
+      if (cache.rows.length) {
+        setData({
+          ...response,
+          rows: cache.rows,
+          total: cache.rows.length,
+          uniqueCount: cache.rows.length,
+          audit: cache.audit.length ? cache.audit : response.audit,
+          fromBrowserCache: true,
+        });
+        setBatch(1);
+        return;
+      }
+    }
+
+    setData(response);
     setBatch(1);
   }
 
@@ -85,7 +108,15 @@ export default function ExtractionPage() {
       <PageHeader
         kicker="Data Extraction"
         title="CV extraction sheet"
-        subtitle="Talent-analyst extract as of 9 July 2026. Years of experience sum full-time roles only. Training lists professional certifications. Unique profiles are shown 15 at a time."
+        subtitle={
+          data?.fromBrowserCache
+            ? "Showing extraction data saved in your browser (Vercel server storage is not configured). Add BLOB_READ_WRITE_TOKEN on Vercel for shared persistence."
+            : data?.persistence === "memory"
+              ? "Server has no persistent storage — upload CVs again or configure Vercel Blob (BLOB_READ_WRITE_TOKEN)."
+              : data?.llmExtraction
+                ? `OpenRouter AI extraction (${data.llmModel ?? "enabled"}) + regex validation. As of 9 July 2026. Unique profiles shown 15 at a time.`
+                : "Talent-analyst extract as of 9 July 2026. Years of experience sum full-time roles only. Training lists professional certifications. Unique profiles are shown 15 at a time."
+        }
         actions={
           <a
             href={`/api/extraction?format=xlsx${source ? `&source=${source}` : ""}`}

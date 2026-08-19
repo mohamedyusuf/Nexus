@@ -2,14 +2,24 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(text || `Request failed: ${res.status}`);
+    let message = text;
+    try {
+      const json = JSON.parse(text) as { error?: string };
+      if (json.error) message = json.error;
+    } catch {
+      /* plain text response */
+    }
+    if (res.status === 413 && !/vercel|too large/i.test(message)) {
+      message = "File too large for Vercel — upload one CV at a time (max ~4 MB per request).";
+    }
+    throw new Error(message || `Request failed: ${res.status}`);
   }
   return res.json() as Promise<T>;
 }
 
 export async function ensureSeeded() {
   const status = await api<{ seeded: boolean; total: number }>("/api/seed");
-  if (!status.seeded) {
+  if (!status.seeded && status.total === 0) {
     return api<{ total: number }>("/api/seed", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

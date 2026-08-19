@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { listEmployees } from "@/lib/store";
 
 export async function GET() {
-  const employees = listEmployees();
+  const employees = await listEmployees();
   const items = employees.flatMap((emp) =>
     emp.analysis.tna.map((need) => ({
       employeeId: emp.id,

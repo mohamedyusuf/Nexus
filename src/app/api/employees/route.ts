@@ -11,7 +11,7 @@ export async function GET(request: Request) {
   const page = Math.max(1, Number(searchParams.get("page") ?? 1));
   const pageSize = Math.min(100, Math.max(10, Number(searchParams.get("pageSize") ?? 20)));
 
-  let rows = listEmployees();
+  let rows = await listEmployees();
   if (q) {
     rows = rows.filter((e) =>
       [e.name, e.currentTitle, e.department, e.email, e.currentEmployer]

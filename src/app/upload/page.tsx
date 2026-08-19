@@ -1,13 +1,14 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { PageHeader, PriorityPill } from "@/components/ui";
 import { api } from "@/lib/client";
+import { mergeExtractionsIntoCache } from "@/lib/extraction-cache";
+import { chunkFilesForUpload, formatBytes, MAX_SINGLE_FILE_BYTES } from "@/lib/upload-limits";
 import type { UploadJob } from "@/lib/types";
 
-const ALLOWED = /\.(pdf|docx|txt)$/i;
-const BATCH_SIZE = 20;
+const ALLOWED = /\.(pdf|docx|doc|txt)$/i;
 
 type FileSystemEntryLike = {
   isFile: boolean;
@@ -19,11 +20,33 @@ type FileSystemEntryLike = {
   };
 };
 
+type UploadConfig = {
+  llmExtraction: boolean;
+  batchSize: number;
+  maxPayloadBytes?: number;
+  serverless?: boolean;
+  persistence?: "blob" | "file" | "memory";
+};
+
+type ProgressState = {
+  done: number;
+  total: number;
+  failed: number;
+  skipped: number;
+  current?: string;
+  phase: "scanning" | "uploading" | "finalizing" | "done";
+  startedAt: number;
+};
+
 function isCvFile(file: File) {
   if (file.name.startsWith(".")) return false;
   if (file.name === ".DS_Store") return false;
   if (file.webkitRelativePath?.includes("__MACOSX")) return false;
   return ALLOWED.test(file.name);
+}
+
+function displayName(file: File) {
+  return file.webkitRelativePath || file.name;
 }
 
 async function walkEntry(entry: FileSystemEntryLike, out: File[]) {
@@ -60,47 +83,136 @@ async function filesFromDrop(event: React.DragEvent): Promise<File[]> {
   return [...event.dataTransfer.files].filter(isCvFile);
 }
 
+function elapsedLabel(startedAt: number) {
+  const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
 export default function UploadPage() {
   const [jobs, setJobs] = useState<UploadJob[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [drag, setDrag] = useState(false);
-  const [progress, setProgress] = useState<{ done: number; total: number; failed: number; skipped: number } | null>(null);
+  const [progress, setProgress] = useState<ProgressState | null>(null);
+  const [uploadConfig, setUploadConfig] = useState<UploadConfig>({ llmExtraction: false, batchSize: 1 });
+  const [tick, setTick] = useState(0);
   const cancelRef = useRef(false);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    api<UploadConfig>("/api/upload")
+      .then(setUploadConfig)
+      .catch(() => setUploadConfig({ llmExtraction: false, batchSize: 1 }));
+  }, []);
+
+  useEffect(() => {
+    if (!busy || !progress) return;
+    const id = window.setInterval(() => setTick((t) => t + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [busy, progress]);
+
   async function ingest(files: File[]) {
+    setError("");
+    setProgress({
+      done: 0,
+      total: 0,
+      failed: 0,
+      skipped: 0,
+      phase: "scanning",
+      startedAt: Date.now(),
+    });
+    setBusy(true);
+    setJobs([]);
+
     const cvs = files.filter(isCvFile);
     if (!cvs.length) {
-      setError("No PDF, DOCX, or TXT CVs found in that selection.");
+      setBusy(false);
+      setProgress(null);
+      setError("No PDF, DOCX, DOC, or TXT CVs found in that selection.");
+      return;
+    }
+
+    const oversized = cvs.filter((f) => f.size > MAX_SINGLE_FILE_BYTES);
+    if (oversized.length) {
+      setBusy(false);
+      setProgress(null);
+      setError(
+        `${oversized.length} file(s) exceed ${formatBytes(MAX_SINGLE_FILE_BYTES)} (Vercel limit), e.g. ${displayName(oversized[0])}.`,
+      );
       return;
     }
 
     cancelRef.current = false;
-    setBusy(true);
-    setError("");
-    setProgress({ done: 0, total: cvs.length, failed: 0, skipped: 0 });
-    setJobs([]);
+    const chunks = chunkFilesForUpload(cvs, uploadConfig.maxPayloadBytes ?? MAX_SINGLE_FILE_BYTES);
+    setProgress({
+      done: 0,
+      total: cvs.length,
+      failed: 0,
+      skipped: 0,
+      phase: "uploading",
+      current: displayName(cvs[0]),
+      startedAt: Date.now(),
+    });
 
     let failed = 0;
     let skipped = 0;
+    let done = 0;
+
     try {
-      for (let i = 0; i < cvs.length; i += BATCH_SIZE) {
+      for (const chunk of chunks) {
         if (cancelRef.current) break;
-        const chunk = cvs.slice(i, i + BATCH_SIZE);
+        setProgress((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: "uploading",
+                current: displayName(chunk[0]),
+              }
+            : prev,
+        );
+
         const form = new FormData();
         chunk.forEach((file) => form.append("files", file));
-        const result = await api<{ jobs: UploadJob[]; failed: number; skipped?: number }>("/api/upload", {
+        const result = await api<{
+          jobs: UploadJob[];
+          failed: number;
+          skipped?: number;
+          extractions?: Array<{ fileName?: string; employeeId?: string; name: string; employer: string; department: string; position: string; years: string; training: string }>;
+        }>("/api/upload", {
           method: "POST",
           body: form,
         });
+
+        if (result.extractions?.length) {
+          mergeExtractionsIntoCache(result.extractions);
+        }
+
         failed += result.failed;
         skipped += result.skipped ?? result.jobs.filter((job) => job.status === "skipped").length;
-        setJobs((prev) => [...result.jobs, ...prev].slice(0, 80));
-        setProgress({ done: Math.min(i + chunk.length, cvs.length), total: cvs.length, failed, skipped });
+        done += chunk.length;
+        setJobs((prev) => [...result.jobs, ...prev].slice(0, 120));
+        setProgress((prev) =>
+          prev
+            ? {
+                ...prev,
+                done,
+                failed,
+                skipped,
+                current: done < cvs.length ? displayName(cvs[done]) : undefined,
+              }
+            : prev,
+        );
       }
-      await api("/api/upload?finalize=1", { method: "POST", body: new FormData() });
+
+      if (!cancelRef.current) {
+        setProgress((prev) => (prev ? { ...prev, phase: "finalizing", current: "Building bank-wide strategy…" } : prev));
+        await api("/api/upload?finalize=1", { method: "POST", body: new FormData() });
+      }
+
+      setProgress((prev) => (prev ? { ...prev, phase: "done", current: undefined } : prev));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
     } finally {
@@ -111,13 +223,21 @@ export default function UploadPage() {
   }
 
   const pct = progress?.total ? Math.round((progress.done / progress.total) * 100) : 0;
+  const elapsed = progress ? elapsedLabel(progress.startedAt) : "";
+  void tick;
 
   return (
     <div>
       <PageHeader
         kicker="Ingestion"
         title="Upload employee CVs"
-        subtitle="Select a folder of 3,000+ CVs, drop it here, or pick individual files. PDF, DOCX, and TXT are accepted, including nested department folders. Files are analysed in batches so the bank-wide TNA stays available while intake runs."
+        subtitle={
+          uploadConfig.serverless || uploadConfig.llmExtraction
+            ? uploadConfig.persistence === "memory"
+              ? "Vercel storage not configured — extracted data is saved in your browser after upload. Add BLOB_READ_WRITE_TOKEN on Vercel for shared persistence."
+              : "Serverless mode: one CV per request (Vercel 4.5 MB limit). Progress updates after each file. AI extraction adds ~5–10s per CV."
+            : "Select a folder of CVs, drop it here, or pick individual files. PDF, DOCX, DOC, and TXT are accepted."
+        }
       />
 
       <div
@@ -134,7 +254,7 @@ export default function UploadPage() {
           setDrag(false);
           if (busy) return;
           const files = await filesFromDrop(e);
-          ingest(files);
+          void ingest(files);
         }}
       >
         <div className="font-serif text-2xl">Select a CV folder, or drop one here</div>
@@ -151,7 +271,10 @@ export default function UploadPage() {
               disabled={busy}
               multiple
               {...{ webkitdirectory: "", directory: "" }}
-              onChange={(e) => ingest([...(e.target.files ?? [])])}
+              onChange={(e) => {
+                const list = [...(e.target.files ?? [])];
+                if (list.length) void ingest(list);
+              }}
             />
           </label>
           <label className="cursor-pointer border border-line px-5 py-2 text-sm text-muted hover:border-gold hover:text-gold">
@@ -160,10 +283,13 @@ export default function UploadPage() {
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".pdf,.docx,.txt"
+              accept=".pdf,.docx,.doc,.txt"
               className="hidden"
               disabled={busy}
-              onChange={(e) => ingest([...(e.target.files ?? [])])}
+              onChange={(e) => {
+                const list = [...(e.target.files ?? [])];
+                if (list.length) void ingest(list);
+              }}
             />
           </label>
           {busy ? (
@@ -174,7 +300,7 @@ export default function UploadPage() {
                 cancelRef.current = true;
               }}
             >
-              Stop after this batch
+              Stop after this file
             </button>
           ) : null}
         </div>
@@ -185,19 +311,49 @@ export default function UploadPage() {
         <div className="panel mt-6 p-5">
           <div className="flex items-end justify-between gap-4">
             <div>
-              <div className="text-[11px] uppercase tracking-[0.16em] text-muted">Folder ingest</div>
-              <div className="mt-2 font-serif text-2xl">
-                {progress.done.toLocaleString()} / {progress.total.toLocaleString()} CVs
+              <div className="text-[11px] uppercase tracking-[0.16em] text-muted">
+                {progress.phase === "scanning"
+                  ? "Scanning folder"
+                  : progress.phase === "finalizing"
+                    ? "Finalizing"
+                    : progress.phase === "done"
+                      ? "Ingest complete"
+                      : "Folder ingest"}
               </div>
+              <div className="mt-2 font-serif text-2xl">
+                {progress.phase === "scanning"
+                  ? "Reading files…"
+                  : `${progress.done.toLocaleString()} / ${progress.total.toLocaleString()} CVs`}
+              </div>
+              {progress.current ? (
+                <div className="mt-2 max-w-2xl truncate text-sm text-gold">{progress.current}</div>
+              ) : null}
             </div>
             <div className="text-right text-sm text-muted">
-              {pct}% · {progress.failed.toLocaleString()} failed · {progress.skipped.toLocaleString()} duplicates
-              {busy ? " · analysing" : " · complete"}
+              {progress.phase === "scanning" ? (
+                "Please wait"
+              ) : (
+                <>
+                  {pct}% · {elapsed} elapsed
+                  <br />
+                  {progress.failed.toLocaleString()} failed · {progress.skipped.toLocaleString()} duplicates
+                  {busy ? " · analysing" : " · complete"}
+                </>
+              )}
             </div>
           </div>
           <div className="mt-4 h-2 bg-surface-2">
-            <div className="h-full bg-gold" style={{ width: `${pct}%` }} />
+            <div
+              className={`h-full transition-all duration-300 ${busy && progress.done === 0 ? "w-1/3 animate-pulse bg-gold/60" : "bg-gold"}`}
+              style={{ width: busy && progress.done === 0 && progress.phase !== "scanning" ? undefined : `${Math.max(pct, busy ? 2 : 0)}%` }}
+            />
           </div>
+          {(uploadConfig.llmExtraction || uploadConfig.serverless) && busy ? (
+            <p className="mt-3 text-[12px] text-muted">
+              Uploading one CV at a time for Vercel compatibility
+              {uploadConfig.llmExtraction ? " with OpenRouter AI extraction (~5–10s per file)." : "."}
+            </p>
+          ) : null}
         </div>
       ) : null}
 

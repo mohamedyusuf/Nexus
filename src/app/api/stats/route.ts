@@ -3,8 +3,9 @@ import { listEmployees, readStore } from "@/lib/store";
 import { DEPARTMENTS } from "@/lib/types";
 
 export async function GET() {
-  const employees = listEmployees();
-  const jobs = readStore().jobs.slice(0, 20);
+  const employees = await listEmployees();
+  const store = await readStore();
+  const jobs = store.jobs.slice(0, 20);
   const byDepartment = DEPARTMENTS.map((department) => {
     const people = employees.filter((e) => e.department === department);
     return {
