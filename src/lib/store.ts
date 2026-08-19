@@ -71,13 +71,7 @@ export async function markSeeded() {
 }
 
 export async function resetStore() {
-  const empty = {
-    employees: [],
-    jobs: [],
-    strategy: null,
-    seeded: true,
-    audit: [],
-  };
+  const empty = { ...emptyStore(), seeded: true };
   globalThis.__nexusStore = empty;
   await writeStore(empty);
 }

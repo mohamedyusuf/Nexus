@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
+import { refreshEmployeeAnalysis } from "@/lib/cv-analysis";
 import { listEmployees, readStore } from "@/lib/store";
 import { DEPARTMENTS } from "@/lib/types";
 
 export async function GET() {
-  const employees = await listEmployees();
+  const employees = (await listEmployees()).map(refreshEmployeeAnalysis);
   const store = await readStore();
   const jobs = store.jobs.slice(0, 20);
   const byDepartment = DEPARTMENTS.map((department) => {

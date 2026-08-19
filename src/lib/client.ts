@@ -30,11 +30,26 @@ export async function ensureSeeded() {
 }
 
 export async function clearAllData() {
-  await api<{ ok: boolean; total: number }>("/api/auth/clear-data", {
-    method: "POST",
-  });
-  if (typeof window !== "undefined") {
-    const { clearExtractionCache } = await import("./extraction-cache");
-    clearExtractionCache();
+  const endpoints = [
+    { path: "/api/seed", init: { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "reset" }) } },
+    { path: "/api/auth/clear-data", init: { method: "POST" } },
+  ] as const;
+
+  let lastError = "Failed to clear application data.";
+  for (const { path, init } of endpoints) {
+    try {
+      await api<{ ok: boolean; total: number }>(path, init);
+      if (typeof window !== "undefined") {
+        const { clearExtractionCache } = await import("./extraction-cache");
+        clearExtractionCache();
+      }
+      return;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : lastError;
+      if (!/internal server error|request failed: 5/i.test(lastError)) {
+        throw error;
+      }
+    }
   }
+  throw new Error(lastError);
 }

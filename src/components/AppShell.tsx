@@ -54,6 +54,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     try {
       await clearAllData();
       window.location.href = "/";
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not clear data.";
+      window.alert(
+        /internal server error/i.test(message)
+          ? "Clear data failed — the dev server may need a restart. Run: npm run dev:clean"
+          : message,
+      );
     } finally {
       setClearing(false);
     }

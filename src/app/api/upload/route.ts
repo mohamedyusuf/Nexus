@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { analyzeParsedCv } from "@/lib/analyzer";
+import { analyzeCvFromText, employeeFieldsFromAnalysis } from "@/lib/cv-analysis";
 import { candidateKeys } from "@/lib/person-name";
-import { extractTextFromFile, parseCvText } from "@/lib/parser";
+import { extractTextFromFile } from "@/lib/parser";
 import {
   appendAudit,
   findDuplicateEmployee,
@@ -101,8 +101,9 @@ export async function POST(request: Request) {
         throw new Error("No extractable text (empty or image-only file)");
       }
       job.status = "analyzing";
-      const parsed = parseCvText(text, file.name);
-      const candidateName = parsed.extraction?.name || parsed.name;
+      const analysis = analyzeCvFromText(text, file.name);
+      const parsed = analysis.parsed;
+      const candidateName = analysis.extraction.name || parsed.name;
       const existing = await findDuplicateEmployee(candidateName, parsed.email);
       const keys = candidateKeys(candidateName, parsed.email);
       const batchDupName = keys.map((key) => batchSeen.get(key)).find(Boolean);
@@ -123,25 +124,7 @@ export async function POST(request: Request) {
       } else {
         const now = new Date().toISOString();
         const employee: Employee = {
-          id: uid("emp"),
-          source: "upload",
-          name: parsed.name,
-          email: parsed.email,
-          phone: parsed.phone,
-          location: parsed.location,
-          currentTitle: parsed.currentTitle,
-          currentEmployer: parsed.currentEmployer,
-          department: parsed.department,
-          seniority: parsed.seniority,
-          yearsExperience: parsed.yearsExperience,
-          education: parsed.education,
-          certifications: parsed.certifications,
-          languages: parsed.languages,
-          rawText: text.slice(0, 20000),
-          fileName: file.name,
-          skills: parsed.skills,
-          analysis: analyzeParsedCv(parsed),
-          extraction: parsed.extraction!,
+          ...employeeFieldsFromAnalysis(analysis, text, file.name, uid("emp"), "upload"),
           createdAt: now,
           updatedAt: now,
         };

@@ -220,6 +220,31 @@ export const EXTRACTION_BATCH_SIZE = 15;
 const EXCLUDED_ROLE =
   /\b(?:summer\s+|university\s+|student\s+|graduate\s+)?intern(?:ship)?s?\b|\bteaching assistant\b|\bresearch assistant\b|\bsummer training\b|\btrainee student\b/i;
 
+function normalizeHeadingLine(line: string) {
+  return line
+    .replace(/^[-•*\uF0B7\s]+/, "")
+    .replace(/[:.]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isSectionHeading(line: string): boolean {
+  const cleaned = normalizeHeadingLine(line);
+  if (!cleaned) return true;
+  return /^(?:professional\s+)?(?:work(?:ing)?\s+)?experiences?$|^employment history$|^career history$|^education(?:al background)?$|^skills?$|^certifications?$|^courses?(?:\s*(?:&|and)\s*training)?$|^training$|^summary$|^profile$|^objective$|^contact(?:\s+information)?$|^references$|^languages$|^hobbies$|^projects?$|^achievements$|^core competencies$|^personal skills$|^computer skills$|^professional development$|^academic background$|^personal information$|^additional information$|^key skills$|^technical skills$|^work history$|^career objective$|^professional summary$|^areas of expertise$|^qualifications$|^activities$|^interests$|^awards?$/i.test(
+    cleaned,
+  );
+}
+
+function isValidJobTitle(title: string): boolean {
+  const cleaned = normalizeHeadingLine(title);
+  if (!cleaned || cleaned.length < 3) return false;
+  if (isSectionHeading(cleaned)) return false;
+  if (EXCLUDED_ROLE.test(cleaned)) return false;
+  if (/^(present|current|now|n\/a)$/i.test(cleaned)) return false;
+  return TITLE_RE.test(cleaned) || /\b(creator|designer|developer|trainee|dispatcher|specialist|banker|accountant|officer|analyst|manager|representative|coordinator|head|director|advisor|consultant|engineer|agent|planner|supervisor|lead|intern|sales|processor|avp|vp|generalist|teller|administrator|assistant|technician|operator|executive|associate|architect)\b/i.test(cleaned);
+}
+
 const ACADEMIC_TRAINING =
   /bachelor|master'?s|\bmba\b|\bphd\b|b\.sc|\bbsc\b|m\.sc|\bmsc\b|faculty of|high school|thanaweya|university degree|graduation project|b\.com\b|bachelor'?s/i;
 
@@ -511,6 +536,7 @@ function normalizePositionTitle(title: string): string {
 }
 
 function cleanJobTitle(line: string): string {
+  if (isSectionHeading(line)) return "";
   const stripped = line
     .replace(/^[A-Z][a-z]+(?:\s+(?:El[- ]?)?[A-Z][a-z'-]+){0,4}\s+(?=AVP|Assistant Vice President|Head of|Senior|Personal|Private|Relationship|SME|Call Center)/i, "")
     .replace(/^[A-Z]{2,}\s+[A-Z][a-z]+(?:\s+[A-Z][a-z'-]+){0,2}\s+(?=AVP|Head of)/i, "")
@@ -530,6 +556,7 @@ function cleanJobTitle(line: string): string {
       .trim(),
   );
   if (!title || isDateFragment(title) || /^(present|current|now|mohandseen)$/i.test(title)) return "";
+  if (isSectionHeading(title)) return "";
   if (/^customer services:?$/i.test(title)) return "Customer Service Representative";
   if (/^accounts receivable accountant and human resources specialist$/i.test(title)) {
     return "AR Accountant & HR Specialist";
@@ -598,7 +625,7 @@ function parseIWorkAsRole(line: string): ParsedExperienceRole | null {
 }
 
 function isExperienceHeader(line: string): boolean {
-  return /^(professional experience|work experience|employment history|experience|work experiences|career history):?$/i.test(line);
+  return isSectionHeading(line);
 }
 
 function isPotentialJobTitle(line: string): boolean {
@@ -756,7 +783,7 @@ function roleFromSummaryTitle(text: string): ParsedExperienceRole | null {
 }
 
 function pushRole(roles: ParsedExperienceRole[], role: ParsedExperienceRole) {
-  if (!role.title || EXCLUDED_ROLE.test(role.title)) return;
+  if (!role.title || isSectionHeading(role.title) || EXCLUDED_ROLE.test(role.title)) return;
   if (/^I TRAINED\b/i.test(role.title)) return;
   if (/^I WORKED AS\b/i.test(role.title) || /^I WORK AS\b/i.test(role.title)) return;
   if (BULLET_VERB_LINE.test(role.title) && role.title.length > 35) return;
@@ -1074,8 +1101,11 @@ export function parseExperienceRoles(text: string): ParsedExperienceRole[] {
       const company = companyFromJobContext(employerDate[1]);
       if (company) {
         const prev = lines[i - 1] ?? "";
-        const title = cleanJobTitle(prev) || titleFromSummary(text) || "N/A";
-        pushRole(roles, { title, company, isPresent: /present/i.test(employerDate[3]) });
+        const prevTitle = isSectionHeading(prev) ? "" : cleanJobTitle(prev);
+        const title = prevTitle || titleFromSummary(text) || "";
+        if (title && isValidJobTitle(title)) {
+          pushRole(roles, { title, company, isPresent: /present/i.test(employerDate[3]) });
+        }
         i++;
         continue;
       }
@@ -1129,6 +1159,10 @@ export function parseExperienceRoles(text: string): ParsedExperienceRole[] {
 
     if (i + 2 < lines.length && resolveCompany(line) && lineHasDateRange(lines[i + 2])) {
       const nextLine = lines[i + 1];
+      if (isSectionHeading(nextLine)) {
+        i++;
+        continue;
+      }
       const worksAsNext = nextLine.match(/^works as\s+(.+)$/i);
       const title = cleanJobTitle(worksAsNext ? worksAsNext[1] : nextLine);
       if (title) {
@@ -1196,12 +1230,13 @@ function isValidExperienceRole(role: ParsedExperienceRole): boolean {
   if (/^(achieve|extract|prepare|drive|mentor|responsible|effective|providing|customer satisfaction|➢)/i.test(role.title)) {
     return false;
   }
+  if (isSectionHeading(role.title)) return false;
   if (/\.\s+[A-Z]/.test(role.title) && role.title.split(/\s+/).length > 10) return false;
   if (/\b(driving|overseeing|dashboards?|campaigns?|portfolios?,)\b/i.test(role.title) && role.title.split(/\s+/).length > 6) {
     return false;
   }
-  if (role.isPresent && role.title) return true;
-  if (role.company && role.title) return true;
+  if (role.isPresent && role.title && isValidJobTitle(role.title)) return true;
+  if (role.company && role.title && isValidJobTitle(role.title)) return true;
   return TITLE_RE.test(role.title) && role.title.split(/\s+/).length <= 12;
 }
 
@@ -1487,7 +1522,7 @@ function normalizeEmployer(name: string): string {
 export function extractPosition(text: string, fallback?: string): string {
   const normalized = normalizeCvText(text);
   const recent = mostRecentExperienceRole(normalized);
-  if (recent?.title && !EXCLUDED_ROLE.test(recent.title)) {
+  if (recent?.title && isValidJobTitle(recent.title)) {
     return recent.title;
   }
 
@@ -1523,17 +1558,17 @@ export function extractPosition(text: string, fallback?: string): string {
   }
 
   for (const line of lines.slice(0, 16)) {
-    if (/^(profile|summary|education|skills|certif|project|contact|professional experience|work experience)/i.test(line)) continue;
+    if (isSectionHeading(line) || /^(profile|summary|education|skills|certif|project|contact|professional experience|work experience)/i.test(line)) continue;
     if (EXCLUDED_ROLE.test(line) || JOB_BULLET.test(line)) continue;
     if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}$/.test(line) && !TITLE_RE.test(line)) continue;
     if (TITLE_RE.test(line) && !/@/.test(line) && !LOCATION_HINT.test(line.split("-")[0] ?? line)) {
       const title = pickTitle(line);
-      if (title) return title;
+      if (title && isValidJobTitle(title)) return title;
     }
   }
-  if (fallback && !EXCLUDED_ROLE.test(fallback) && TITLE_RE.test(fallback)) {
+  if (fallback && isValidJobTitle(fallback)) {
     const title = pickTitle(normalizeCvText(fallback.trim()));
-    if (title) return title;
+    if (title && isValidJobTitle(title)) return title;
   }
   return fallback?.trim() || "N/A";
 }

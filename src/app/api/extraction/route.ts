@@ -3,49 +3,11 @@ import { execFileSync } from "child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
-import { EXTRACTION_BATCH_SIZE, buildExtraction } from "@/lib/extraction";
+import { EXTRACTION_BATCH_SIZE } from "@/lib/extraction";
+import { extractionRowFromEmployee } from "@/lib/cv-analysis";
 import { compileSourceAudit, skippedFromAudit, uniqueEmployeesByFirstSeen } from "@/lib/audit";
-import { inferPersonName } from "@/lib/parser";
 import { persistenceMode } from "@/lib/persistence";
 import { listAudit, listEmployees, listJobs } from "@/lib/store";
-import type { Employee } from "@/lib/types";
-import type { ExtractionRow } from "@/lib/extraction";
-
-function rowFor(emp: Employee): ExtractionRow {
-  const fileName = emp.fileName?.split("/").pop();
-  const resolvedName = inferPersonName(emp.rawText, fileName);
-
-  if (emp.rawText?.trim()) {
-    const rebuilt = buildExtraction({
-      name: resolvedName,
-      currentTitle: emp.currentTitle,
-      currentEmployer: emp.currentEmployer,
-      department: emp.department,
-      yearsExperience: emp.yearsExperience,
-      certifications: emp.certifications,
-      rawText: emp.rawText,
-      fileName: emp.fileName,
-    });
-    return { ...rebuilt, name: resolvedName || rebuilt.name };
-  }
-
-  if (emp.extraction) {
-    return { ...emp.extraction, name: resolvedName || emp.extraction.name };
-  }
-
-  const rebuilt = buildExtraction({
-    name: resolvedName,
-    currentTitle: emp.currentTitle,
-    currentEmployer: emp.currentEmployer,
-    department: emp.department,
-    yearsExperience: emp.yearsExperience,
-    certifications: emp.certifications,
-    rawText: emp.rawText,
-    fileName: emp.fileName,
-  });
-
-  return { ...rebuilt, name: resolvedName };
-}
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -55,7 +17,7 @@ export async function GET(request: Request) {
   if (source) employees = employees.filter((e) => e.source === source);
 
   const uniqueEmployees = uniqueEmployeesByFirstSeen(employees);
-  const rows = uniqueEmployees.map((emp) => rowFor(emp));
+  const rows = uniqueEmployees.map((emp) => extractionRowFromEmployee(emp));
   const audit = compileSourceAudit(employees, await listJobs(), await listAudit());
   const skipped = skippedFromAudit(audit);
   const payload = {

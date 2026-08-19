@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { PageHeader, PriorityPill } from "@/components/ui";
 import { api } from "@/lib/client";
+import type { CachedExtraction } from "@/lib/extraction-cache";
 import { mergeExtractionsIntoCache } from "@/lib/extraction-cache";
 import { formatBytes } from "@/lib/upload-limits";
 import {
@@ -91,6 +92,7 @@ function elapsedLabel(startedAt: number) {
 
 export default function UploadPage() {
   const [jobs, setJobs] = useState<UploadJob[]>([]);
+  const [extractions, setExtractions] = useState<CachedExtraction[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [drag, setDrag] = useState(false);
@@ -127,6 +129,7 @@ export default function UploadPage() {
     });
     setBusy(true);
     setJobs([]);
+    setExtractions([]);
 
     const cvs = files.filter(isCvFile);
     if (!cvs.length) {
@@ -219,6 +222,7 @@ export default function UploadPage() {
 
         if (result.extractions?.length) {
           mergeExtractionsIntoCache(result.extractions);
+          setExtractions((prev) => [...result.extractions!, ...prev].slice(0, 120));
         }
 
         failed += result.failed;
@@ -293,13 +297,13 @@ export default function UploadPage() {
     <div>
       <PageHeader
         kicker="Ingestion"
-        title="Upload employee CVs"
+        title="Upload & extract CV data"
         subtitle={
           uploadConfig.serverless
             ? uploadConfig.persistence === "memory"
-              ? "Vercel storage not configured — extracted data is saved in your browser after upload. Add BLOB_READ_WRITE_TOKEN on Vercel for shared persistence."
-              : "Vercel mode: one CV per request (4 MB limit). Progress updates per file with live upload bytes."
-            : "Select a folder of CVs, drop it here, or pick individual files. Each CV is uploaded and extracted individually for exact progress."
+              ? "Each CV is parsed with the same extraction engine as the Data Extraction sheet. Add BLOB_READ_WRITE_TOKEN on Vercel for shared persistence."
+              : "Vercel mode: one CV per request (4 MB limit). Upload and extraction use one shared analysis pipeline."
+            : "Select a folder or drop CV files. Each file is analysed and extracted with the same logic as the Data Extraction sheet — name, employer, department, position, years, and training."
         }
       />
 
@@ -448,6 +452,41 @@ export default function UploadPage() {
               </div>
             </div>
           ) : null}
+        </div>
+      ) : null}
+
+      {extractions.length ? (
+        <div className="panel mt-6 overflow-auto">
+          <div className="flex items-center justify-between border-b border-line px-5 py-3">
+            <div className="text-[12px] uppercase tracking-[0.16em] text-muted">Extracted data (this session)</div>
+            <Link href="/extraction" className="text-[12px] text-gold hover:underline">
+              Open full extraction sheet →
+            </Link>
+          </div>
+          <table className="w-full min-w-[960px] text-left text-[13px]">
+            <thead className="text-[11px] uppercase tracking-wider text-muted">
+              <tr className="border-b border-line">
+                <th className="px-5 py-3 font-normal">Name</th>
+                <th className="px-5 py-3 font-normal">Employer</th>
+                <th className="px-5 py-3 font-normal">Department</th>
+                <th className="px-5 py-3 font-normal">Position</th>
+                <th className="px-5 py-3 font-normal">Years</th>
+                <th className="px-5 py-3 font-normal">File</th>
+              </tr>
+            </thead>
+            <tbody>
+              {extractions.map((row, index) => (
+                <tr key={`${row.name}-${index}`} className="border-b border-line/70 align-top">
+                  <td className="px-5 py-3 font-medium">{row.name}</td>
+                  <td className="px-5 py-3">{row.employer}</td>
+                  <td className="px-5 py-3">{row.department}</td>
+                  <td className="px-5 py-3">{row.position}</td>
+                  <td className="whitespace-nowrap px-5 py-3 text-gold">{row.years}</td>
+                  <td className="max-w-[200px] truncate px-5 py-3 text-muted">{row.fileName ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       ) : null}
 

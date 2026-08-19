@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
+import { refreshEmployeeAnalysis } from "@/lib/cv-analysis";
 import { ROLES } from "@/lib/framework";
 import { listEmployees } from "@/lib/store";
 
 export async function GET() {
-  const employees = await listEmployees();
+  const employees = (await listEmployees()).map(refreshEmployeeAnalysis);
   const matrix = ROLES.map((role) => {
     const fits = employees.map((e) => e.analysis.roleFit.find((f) => f.roleId === role.id)?.score ?? 0);
     const ready = fits.filter((s) => s >= 75).length;
