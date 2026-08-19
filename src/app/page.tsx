@@ -11,7 +11,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { ensureSeeded, api } from "@/lib/client";
+import { ensureSeeded, fetchStats } from "@/lib/client";
 import { compact, money } from "@/lib/format";
 import { PageHeader } from "@/components/ui";
 
@@ -35,7 +35,7 @@ export default function DashboardPage() {
   useEffect(() => {
     (async () => {
       await ensureSeeded();
-      setStats(await api<Stats>("/api/stats"));
+      setStats(await fetchStats());
       setLoading(false);
     })();
   }, []);

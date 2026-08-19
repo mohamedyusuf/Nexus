@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { api, ensureSeeded } from "@/lib/client";
+import { fetchEmployees, ensureSeeded } from "@/lib/client";
 import { DEPARTMENTS, SENIORITIES, type Employee } from "@/lib/types";
 import { PageHeader, ScoreBar } from "@/components/ui";
 
@@ -25,7 +25,7 @@ export default function EmployeesPage() {
       page: String(nextPage),
       pageSize: "20",
     });
-    setData(await api<Response>(`/api/employees?${params}`));
+    setData(await fetchEmployees(params));
   }
 
   useEffect(() => {

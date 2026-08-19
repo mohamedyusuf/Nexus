@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { api, ensureSeeded } from "@/lib/client";
+import { fetchEmployees, ensureSeeded } from "@/lib/client";
 import type { Employee } from "@/lib/types";
 import { PageHeader, ScoreBar } from "@/components/ui";
 
@@ -12,8 +12,8 @@ export default function CareerPage() {
   useEffect(() => {
     (async () => {
       await ensureSeeded();
-      const known = await api<{ items: Employee[] }>("/api/employees?source=known-cv&pageSize=20");
-      const high = await api<{ items: Employee[] }>("/api/employees?pageSize=40");
+      const known = await fetchEmployees(new URLSearchParams({ source: "known-cv", pageSize: "20" }));
+      const high = await fetchEmployees(new URLSearchParams({ pageSize: "40" }));
       const merged = [...known.items, ...high.items.filter((e) => e.analysis.mobilityScore >= 55)];
       const unique = [...new Map(merged.map((e) => [e.id, e])).values()]
         .sort((a, b) => b.analysis.mobilityScore - a.analysis.mobilityScore)

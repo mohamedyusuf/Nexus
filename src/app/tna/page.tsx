@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { api, ensureSeeded } from "@/lib/client";
+import { fetchEmployees, fetchTnaReport, ensureSeeded } from "@/lib/client";
 import { compact, money } from "@/lib/format";
 import { PageHeader, PriorityPill } from "@/components/ui";
 import type { Priority } from "@/lib/types";
@@ -32,7 +32,7 @@ export default function TnaPage() {
   useEffect(() => {
     (async () => {
       await ensureSeeded();
-      setData(await api<TnaResponse>("/api/tna"));
+      setData(await fetchTnaReport());
     })();
   }, []);
 

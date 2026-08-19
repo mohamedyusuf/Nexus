@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api, ensureSeeded } from "@/lib/client";
+import { fetchGapMatrix, ensureSeeded } from "@/lib/client";
 import { compact } from "@/lib/format";
 import { PageHeader, ScoreBar } from "@/components/ui";
 
@@ -22,7 +22,7 @@ export default function SkillsGapPage() {
   useEffect(() => {
     (async () => {
       await ensureSeeded();
-      const res = await api<{ matrix: MatrixRow[] }>("/api/gap");
+      const res = await fetchGapMatrix();
       setMatrix(res.matrix);
     })();
   }, []);

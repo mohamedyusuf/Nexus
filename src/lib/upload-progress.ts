@@ -1,4 +1,4 @@
-import type { UploadJob } from "./types";
+import type { Employee, SourceAuditEntry, UploadJob } from "./types";
 import { formatBytes } from "./upload-limits";
 
 export type UploadPhase = "scanning" | "uploading" | "extracting" | "finalizing" | "done";
@@ -65,6 +65,8 @@ type UploadApiResult = {
   jobs: UploadJob[];
   failed: number;
   skipped?: number;
+  employees?: Employee[];
+  audit?: SourceAuditEntry[];
   extractions?: Array<{
     fileName?: string;
     employeeId?: string;

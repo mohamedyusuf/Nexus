@@ -6,6 +6,7 @@ import { PageHeader, PriorityPill } from "@/components/ui";
 import { api } from "@/lib/client";
 import type { CachedExtraction } from "@/lib/extraction-cache";
 import { mergeExtractionsIntoCache } from "@/lib/extraction-cache";
+import { mergeWorkforceIntoCache } from "@/lib/workforce-cache";
 import { formatBytes } from "@/lib/upload-limits";
 import {
   computeExactPercent,
@@ -220,9 +221,16 @@ export default function UploadPage() {
           },
         });
 
-        if (result.extractions?.length) {
-          mergeExtractionsIntoCache(result.extractions);
-          setExtractions((prev) => [...result.extractions!, ...prev].slice(0, 120));
+        if (result.extractions?.length || result.employees?.length || result.jobs?.length) {
+          mergeExtractionsIntoCache(result.extractions ?? []);
+          mergeWorkforceIntoCache({
+            employees: result.employees ?? [],
+            jobs: result.jobs ?? [],
+            audit: result.audit ?? [],
+          });
+          if (result.extractions?.length) {
+            setExtractions((prev) => [...result.extractions!, ...prev].slice(0, 120));
+          }
         }
 
         failed += result.failed;

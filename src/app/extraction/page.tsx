@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { api, ensureSeeded } from "@/lib/client";
+import { fetchExtraction, ensureSeeded } from "@/lib/client";
 import { readExtractionCache, clearExtractionCache } from "@/lib/extraction-cache";
 import type { ExtractionRow } from "@/lib/extraction";
 import { EXTRACTION_BATCH_SIZE, EXTRACTION_DISPLAY_HEADERS, splitTrainingItems } from "@/lib/extraction";
@@ -55,25 +55,10 @@ export default function ExtractionPage() {
 
   async function load(nextSource = source) {
     await ensureSeeded();
-    const params = new URLSearchParams();
-    if (nextSource) params.set("source", nextSource);
-    const response = await api<Response>(`/api/extraction?${params}`);
+    const response = await fetchExtraction(nextSource);
 
-    if (!response.rows.length) {
+    if (!response.rows.length && response.persistence !== "memory") {
       const cache = readExtractionCache();
-      // Only fall back to browser cache on Vercel without Blob (no real persistence).
-      if (response.persistence === "memory" && cache.rows.length) {
-        setData({
-          ...response,
-          rows: cache.rows,
-          total: cache.rows.length,
-          uniqueCount: cache.rows.length,
-          audit: cache.audit.length ? cache.audit : response.audit,
-          fromBrowserCache: true,
-        });
-        setBatch(1);
-        return;
-      }
       if (cache.rows.length) clearExtractionCache();
     }
 

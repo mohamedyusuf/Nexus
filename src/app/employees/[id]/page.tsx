@@ -10,7 +10,7 @@ import {
   RadarChart,
   ResponsiveContainer,
 } from "recharts";
-import { api } from "@/lib/client";
+import { fetchEmployee } from "@/lib/client";
 import { levelLabel } from "@/lib/format";
 import type { Employee } from "@/lib/types";
 import { PageHeader, PriorityPill, ScoreBar } from "@/components/ui";
@@ -20,7 +20,7 @@ export default function EmployeeDetailPage() {
   const [emp, setEmp] = useState<Employee | null>(null);
 
   useEffect(() => {
-    api<Employee>(`/api/employees/${params.id}`).then(setEmp);
+    fetchEmployee(params.id).then(setEmp);
   }, [params.id]);
 
   if (!emp) return <div className="text-muted">Loading profile analysis…</div>;

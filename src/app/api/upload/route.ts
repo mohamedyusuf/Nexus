@@ -164,6 +164,8 @@ export async function POST(request: Request) {
     skipped: results.filter((j) => j.status === "skipped").length,
     failed: results.filter((j) => j.status === "error").length,
     persistence: persistenceMode(),
+    employees: created,
+    audit,
     extractions: created.map((employee) => ({
       fileName: employee.fileName,
       employeeId: employee.id,
