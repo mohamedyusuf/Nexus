@@ -1,11 +1,7 @@
-import { spawnSync } from "child_process";
-import { unlinkSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
-import path from "path";
 import { SKILL_TAXONOMY } from "./framework";
 import { EXPERIENCE_AS_OF, buildExtraction, extractYearsOfExperience } from "./extraction";
-import type { ExtractionRow } from "./extraction";
-import { cleanPersonName, isIdToken, isLikelyPersonName, nameFromEmailLocal, nameFromFileName, normalizeNameLine, pickBestPersonName } from "./person-name";
+import type { ExtractionRow } from "./extraction-shared";
+import { cleanPersonName, isIdToken, isLikelyPersonName, isRejectedNameCandidate, nameFromEmailLocal, normalizeNameLine, pickBestPersonName } from "./person-name";
 import type { Department, Seniority, SkillScore } from "./types";
 
 export interface ParsedCv {
@@ -70,7 +66,7 @@ const HEADING_RE =
 const TITLE_STOP =
   /^(software|engineer|tester|quality|head|analyst|officer|manager|developer|specialist|lead|senior|junior|control|assurance|testing|leader|director|supervisor|consultant|banker|coordinator|representative|administrator|executive|assistant|accountant|intern|trainee|finance|operations|trade|customer|service|personal|professional|banking|sales|marketing|processor|team|avp|cpa)$/i;
 const LINE_REJECT =
-  /\b(manager|leader|officer|analyst|developer|engineer|banker|consultant|supervisor|director|head|finance|operations|trade|customer|service|professional|summary|degree|canal|university|bank|experience|objective|results|driven|seeking|graduate|bachelor|master|accountant|specialist|coordinator|representative|administrator|executive|assistant|intern|trainee|processor|team head|date of birth|d\.?o\.?b|processed|standby|letters|handled|delivered|managed|commercial|international|exceeding|ensuring|collaborated|identified|resolved|validated|demonstrated|expert|sector|monthly|annually)\b/i;
+  /\b(manager|leader|officer|analyst|developer|engineer|banker|consultant|supervisor|director|head|finance|operations|trade|customer|service|professional|summary|degree|canal|university|bank|experience|objective|results|driven|seeking|graduate|bachelor|master|accountant|specialist|coordinator|representative|administrator|executive|assistant|intern|trainee|processor|team head|date of birth|d\.?o\.?b|processed|standby|letters|handled|delivered|managed|commercial|international|exceeding|ensuring|collaborated|identified|resolved|validated|demonstrated|expert|sector|monthly|annually|delivering|proficient|conducted|conducting|storytelling|training|sessions|supporting|support|centers|centres|crm|skilled|experienced|qualified|knowledge|expertise|proficiency|fluent|successful|effective|capable|responsible|motivated|dedicated|dynamic|proven|ability|capabilities|collaborating|developing|creating|maintaining|providing|leading|achieving|implementing|coordinating|facilitating|organizing|preparing|analyzing|monitoring|supervising|demonstrating|participating|assisting|performing|executing|designing|building|improving|negotiating|communicating|presenting|reporting|planning|scheduling|reviewing|processing|resolving|identifying|evaluating|recommending|establishing|strengthening|enhancing|leveraging|utilizing|using|working|serving|looking|aiming|handling|managing)\b/i;
 
 function nameFromLinkedin(text: string): string | null {
   const slug = text.match(/linkedin\.com\/in\/([a-z0-9-]+)/i)?.[1];
@@ -83,8 +79,13 @@ function nameFromLine(line: string): string | null {
   const normalized = normalizeNameLine(line);
   if (normalized.length > 70) return null;
   if (EMAIL_RE.test(line) || PHONE_RE.test(line)) return null;
-  if (/^(objective|education|experience|skills|summary|professional|personal information|certifications?|training|work history|during|seeking|managing|handling|exceeding|open|navigate|property|tailored|i am)\b/i.test(normalized)) return null;
-  if (/\b(of|with|from|into|over|under|between|within|across|through|during|after|before|description|opportunity|tenure|insurance|achievement|solutions|complaints|branch|targets|speed|accuracy|million|annually)\b/i.test(normalized)) return null;
+  if (isRejectedNameCandidate(normalized)) return null;
+  if (/^(objective|education|experience|skills|summary|professional|personal information|certifications?|training|work history|key achievements|during|seeking|managing|handling|exceeding|open|navigate|property|tailored|i am|delivering|conducted|conducting|proficient|providing|supporting|creating|developing|maintaining|leading|achieving|implementing|coordinating|facilitating|organizing|preparing|analyzing|monitoring|supervising|demonstrating|participating|assisting|performing|executing|designing|building|improving|negotiating|communicating|presenting|reporting|planning|scheduling|reviewing|processing|resolving|identifying|evaluating|recommending|establishing|strengthening|enhancing|leveraging|utilizing|working|serving|looking|aiming|skilled|experienced|qualified|successful|effective|capable|responsible|motivated|dedicated|dynamic|proven|fluent|knowledgeable|core|microsoft|google|adobe|banque du caire|arab african|national bank)\b/i.test(normalized)) {
+    return null;
+  }
+  if (/\b(of|with|from|into|over|under|between|within|across|through|during|after|before|description|opportunity|tenure|insurance|achievement|solutions|complaints|branch|targets|speed|accuracy|million|annually|storytelling|sessions|training|support|centers|centres|proficiency|expertise|capabilities)\b/i.test(normalized)) {
+    return null;
+  }
   if (/,\s*(cairo|giza|alexandria|egypt|mohandessin|helio)/i.test(line)) return null;
   const rawWords = normalized.split(/\s+/).filter(Boolean);
   if (rawWords.length > 8) return null;
@@ -120,10 +121,7 @@ function bestHeaderName(lines: string[]): string | null {
   return bestName;
 }
 
-function inferIdentity(
-  text: string,
-  fileName?: string,
-): Pick<ParsedCv, "name" | "email" | "phone" | "location"> {
+function inferIdentity(text: string): Pick<ParsedCv, "name" | "email" | "phone" | "location"> {
   const email = text.match(EMAIL_RE)?.[0];
   const phone = text.match(PHONE_RE)?.[0]?.replace(/\s+/g, " ");
   const location =
@@ -138,10 +136,6 @@ function inferIdentity(
 
   let headerName = bestHeaderName(lines);
   const headerIdx = headerName ? lines.findIndex((l) => nameFromLine(l) === headerName) : -1;
-  const fileCandidate = nameFromFileName(fileName);
-  if (fileCandidate && headerIdx > 10 && !labeled) {
-    headerName = fileCandidate;
-  }
   if (headerName) {
     const idx = headerIdx >= 0 ? headerIdx : lines.findIndex((l) => nameFromLine(l) === headerName);
     const next = lines[idx + 1] ?? "";
@@ -159,21 +153,15 @@ function inferIdentity(
 
   const labeledClean = labeled ? cleanPersonName(labeled) : null;
   const name = pickBestPersonName(
-    [
-      labeledClean,
-      headerName,
-      nameFromFileName(fileName),
-      nameFromEmailLocal(email),
-      nameFromLinkedin(text),
-    ],
-    ["labeled", "header", "filename", "email", "linkedin"],
+    [labeledClean, headerName, nameFromEmailLocal(email), nameFromLinkedin(text)],
+    ["labeled", "header", "email", "linkedin"],
   );
 
   return { name, email, phone, location };
 }
 
-export function inferPersonName(text: string, fileName?: string): string {
-  return inferIdentity(text, fileName).name;
+export function inferPersonName(text: string): string {
+  return inferIdentity(text).name;
 }
 
 function inferRole(text: string): Pick<ParsedCv, "currentTitle" | "seniority" | "department" | "currentEmployer"> {
@@ -236,8 +224,8 @@ function extractSkills(text: string): SkillScore[] {
   return skills.sort((a, b) => b.level - a.level);
 }
 
-export function parseCvText(text: string, fileName?: string): ParsedCv {
-  const identity = inferIdentity(text, fileName);
+export function parseCvText(text: string): ParsedCv {
+  const identity = inferIdentity(text);
   const role = inferRole(text);
   const education = extractList(text, /education/i, 6);
   const certifications = extractList(
@@ -280,49 +268,10 @@ export function parseCvText(text: string, fileName?: string): ParsedCv {
     yearsExperience: parsed.yearsExperience,
     certifications: parsed.certifications,
     rawText: text,
-    fileName,
   });
+  parsed.name = parsed.extraction.name;
   parsed.currentEmployer = parsed.extraction.employer === "N/A" ? parsed.currentEmployer : parsed.extraction.employer;
   parsed.currentTitle = parsed.extraction.position === "N/A" ? parsed.currentTitle : parsed.extraction.position;
   parsed.yearsExperience = Number(parsed.extraction.years.replace(/[^\d.]/g, "")) || parsed.yearsExperience;
   return parsed;
-}
-
-export async function extractTextFromFile(file: File): Promise<string> {
-  const buffer = Buffer.from(await file.arrayBuffer());
-  const name = file.name.toLowerCase();
-
-  if (name.endsWith(".txt")) {
-    return buffer.toString("utf8");
-  }
-
-  if (name.endsWith(".docx")) {
-    const mammoth = await import("mammoth");
-    const result = await mammoth.extractRawText({ buffer });
-    return result.value;
-  }
-
-  if (name.endsWith(".doc")) {
-    const tmp = path.join(tmpdir(), `nexus-cv-${Date.now()}.doc`);
-    writeFileSync(tmp, buffer);
-    try {
-      const converted = spawnSync("textutil", ["-convert", "txt", "-stdout", tmp], { encoding: "utf8" });
-      if (converted.status === 0 && converted.stdout.trim()) return converted.stdout;
-    } finally {
-      try {
-        unlinkSync(tmp);
-      } catch {
-        /* ignore */
-      }
-    }
-    throw new Error("Could not read .doc file. Save as PDF or DOCX and re-upload.");
-  }
-
-  if (name.endsWith(".pdf")) {
-    const { extractText } = await import("unpdf");
-    const { text } = await extractText(new Uint8Array(buffer), { mergePages: true });
-    return text;
-  }
-
-  throw new Error("Unsupported file type. Upload PDF, DOCX, DOC, or TXT.");
 }

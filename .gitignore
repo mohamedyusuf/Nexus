@@ -9,9 +9,12 @@ tsconfig.tsbuildinfo
 
 # Runtime data
 data/store.json
+reports/
 
 # Candidate CVs and bulk extracts — keep local, do not publish
 CV/
+77/
+81/
 Test for Joe/
 Test for Joe copy/
 *.zip

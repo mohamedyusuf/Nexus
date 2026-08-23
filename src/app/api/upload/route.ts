@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
-import { analyzeCvFromText, employeeFieldsFromAnalysis } from "@/lib/cv-analysis";
+import { analyzeCvFromText, analysisWithExtraction, employeeFieldsFromAnalysis, preferValidSheetName } from "@/lib/cv-analysis";
 import { candidateKeys } from "@/lib/person-name";
-import { extractTextFromFile } from "@/lib/parser";
+import { extractTextFromFile } from "@/lib/cv-file-extract";
+import { isAiReviewEnabled, reviewAndFixExtraction, toExtractionAiReview } from "@/lib/extraction-review";
+import { loadEnvLocal } from "@/lib/load-env-local";
+import type { ExtractionAiReview } from "@/lib/extraction-shared";
 import {
   appendAudit,
   findDuplicateEmployee,
@@ -21,6 +24,8 @@ import type { Employee, SourceAuditEntry, UploadJob } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
+
+loadEnvLocal();
 
 export async function GET() {
   const limits = uploadLimits();
@@ -84,6 +89,7 @@ export async function POST(request: Request) {
   const results: UploadJob[] = [];
   const created: Employee[] = [];
   const audit: SourceAuditEntry[] = [];
+  const reviews: Array<{ fileName: string; aiReview: ExtractionAiReview }> = [];
   const batchSeen = new Map<string, string>();
 
   for (const file of files) {
@@ -101,9 +107,33 @@ export async function POST(request: Request) {
         throw new Error("No extractable text (empty or image-only file)");
       }
       job.status = "analyzing";
-      const analysis = analyzeCvFromText(text, file.name);
+      let analysis = analyzeCvFromText(text);
+      let aiReviewed = false;
+      let fixesApplied = 0;
+      let extractionReview: ExtractionAiReview | undefined;
+
+      if (isAiReviewEnabled()) {
+        job.status = "reviewing";
+        try {
+          const reviewed = await reviewAndFixExtraction({
+            fileName,
+            cvText: text,
+            row: analysis.extraction,
+          });
+          extractionReview = toExtractionAiReview(reviewed.review, reviewed.fixes, reviewed.reviewPasses);
+          aiReviewed = extractionReview.llmReviewed;
+          fixesApplied = extractionReview.fixesApplied;
+          reviews.push({ fileName, aiReview: extractionReview });
+          if (reviewed.fixes.length) {
+            analysis = analysisWithExtraction(analysis, reviewed.row, text, fileName);
+          }
+        } catch (error) {
+          console.warn(`[upload] AI review skipped for ${fileName}:`, error);
+        }
+      }
+
       const parsed = analysis.parsed;
-      const candidateName = analysis.extraction.name || parsed.name;
+      const candidateName = preferValidSheetName(analysis.extraction, parsed, text, fileName);
       const existing = await findDuplicateEmployee(candidateName, parsed.email);
       const keys = candidateKeys(candidateName, parsed.email);
       const batchDupName = keys.map((key) => batchSeen.get(key)).find(Boolean);
@@ -111,8 +141,11 @@ export async function POST(request: Request) {
       if (existing || batchDupName) {
         const original = existing?.extraction?.name || existing?.name || batchDupName || candidateName;
         job.status = "skipped";
+        job.candidateName = candidateName;
         job.duplicateOf = original;
         job.error = `Duplicate of ${original}`;
+        job.aiReviewed = aiReviewed;
+        job.fixesApplied = fixesApplied;
         job.finishedAt = new Date().toISOString();
         audit.push({
           fileName,
@@ -125,6 +158,7 @@ export async function POST(request: Request) {
         const now = new Date().toISOString();
         const employee: Employee = {
           ...employeeFieldsFromAnalysis(analysis, text, file.name, uid("emp"), "upload"),
+          extractionReview,
           createdAt: now,
           updatedAt: now,
         };
@@ -132,6 +166,9 @@ export async function POST(request: Request) {
         keys.forEach((key) => batchSeen.set(key, candidateName));
         job.status = "done";
         job.employeeId = employee.id;
+        job.candidateName = candidateName;
+        job.aiReviewed = aiReviewed;
+        job.fixesApplied = fixesApplied;
         job.finishedAt = now;
         audit.push({
           fileName,
@@ -169,7 +206,11 @@ export async function POST(request: Request) {
     extractions: created.map((employee) => ({
       fileName: employee.fileName,
       employeeId: employee.id,
+      aiReview: employee.extractionReview,
+      aiReviewed: employee.extractionReview?.llmReviewed,
+      fixesApplied: employee.extractionReview?.fixesApplied ?? 0,
       ...employee.extraction,
     })),
+    reviews,
   });
 }

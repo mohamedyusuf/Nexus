@@ -1,4 +1,4 @@
-import { EXTRACTION_BATCH_SIZE } from "./extraction";
+import { EXTRACTION_BATCH_SIZE } from "./extraction-shared";
 import { readExtractionCache } from "./extraction-cache";
 import type { Employee } from "./types";
 import { computeGapMatrix, computeTnaReport, computeWorkforceStats } from "./workforce-metrics";
@@ -168,6 +168,9 @@ export async function fetchExtraction(source = "") {
         ...employee.extraction,
         fileName: employee.fileName,
         employeeId: employee.id,
+        aiReview: employee.extractionReview,
+        aiReviewed: employee.extractionReview?.llmReviewed,
+        fixesApplied: employee.extractionReview?.fixesApplied ?? 0,
       }));
   }
 

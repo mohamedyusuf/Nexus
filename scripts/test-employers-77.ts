@@ -43,7 +43,7 @@ async function main() {
     try {
       const text = await textFrom(file);
       if (!text?.trim()) continue;
-      const emp = parseCvText(text, file).extraction?.employer || "N/A";
+      const emp = parseCvText(text).extraction?.employer || "N/A";
       sample.push({ file, employer: emp });
       if (emp === "N/A") {
         na++;

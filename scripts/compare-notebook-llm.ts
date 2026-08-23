@@ -97,7 +97,7 @@ for (const ref of NOTEBOOK) {
   }
 
   totals.matched++;
-  const code = parseCvText(emp.rawText, emp.fileName).extraction!;
+  const code = parseCvText(emp.rawText).extraction!;
   const fields = {
     employer: {
       llm: ref.employer,

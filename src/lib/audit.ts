@@ -73,7 +73,7 @@ export function compileSourceAudit(
       audit.push({
         fileName: job.fileName,
         status: "duplicate",
-        candidateName: job.duplicateOf,
+        candidateName: job.candidateName || job.duplicateOf,
         duplicateOf: job.duplicateOf,
         reason: job.error,
       });

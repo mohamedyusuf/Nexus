@@ -37,7 +37,7 @@ if (!emp?.rawText) {
   process.exit(1);
 }
 
-const row = parseCvText(emp.rawText, emp.fileName).extraction!;
+const row = parseCvText(emp.rawText).extraction!;
 const roles = parseExperienceRoles(emp.rawText).slice(0, 5);
 
 console.log("NOTEBOOK REFERENCE");

@@ -1,4 +1,4 @@
-import type { ExtractionRow } from "./extraction";
+import type { ExtractionAiReview, ExtractionRow } from "./extraction-shared";
 
 export const DEPARTMENTS = [
   "Retail Banking",
@@ -124,6 +124,7 @@ export interface Employee {
   skills: SkillScore[];
   analysis: AnalysisResult;
   extraction: ExtractionRow;
+  extractionReview?: ExtractionAiReview;
   createdAt: string;
   updatedAt: string;
 }
@@ -131,10 +132,13 @@ export interface Employee {
 export interface UploadJob {
   id: string;
   fileName: string;
-  status: "queued" | "parsing" | "analyzing" | "done" | "error" | "skipped";
+  status: "queued" | "parsing" | "analyzing" | "reviewing" | "done" | "error" | "skipped";
   employeeId?: string;
+  candidateName?: string;
   error?: string;
   duplicateOf?: string;
+  aiReviewed?: boolean;
+  fixesApplied?: number;
   startedAt: string;
   finishedAt?: string;
 }

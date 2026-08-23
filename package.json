@@ -7,7 +7,11 @@
     "dev:clean": "rm -rf .next && next dev --turbopack",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "review:extraction": "npx tsx scripts/review-extraction.ts",
+    "upload:folder": "npx tsx scripts/upload-folder.ts",
+    "test:folder-77": "npx tsx scripts/compare-folder-77.ts 2>/dev/null | tee reports/folder-77-compare.txt",
+    "test:folder-77:full": "npm run test:folder-77 && npm run review:extraction -- --folder 77"
   },
   "dependencies": {
     "@vercel/blob": "^2.8.0",

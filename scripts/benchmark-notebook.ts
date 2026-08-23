@@ -68,7 +68,7 @@ for (const exp of NOTEBOOK_EXPECTED) {
     continue;
   }
   matched++;
-  const row = parseCvText(emp.rawText, emp.fileName).extraction!;
+  const row = parseCvText(emp.rawText).extraction!;
   const checks = {
     employer: includes(row.employer, exp.employer),
     department: includes(row.department, exp.department),

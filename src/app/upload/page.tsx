@@ -6,6 +6,8 @@ import { PageHeader, PriorityPill } from "@/components/ui";
 import { api } from "@/lib/client";
 import type { CachedExtraction } from "@/lib/extraction-cache";
 import { mergeExtractionsIntoCache } from "@/lib/extraction-cache";
+import type { ExtractionAiReview } from "@/lib/extraction-shared";
+import { aiReviewStatusLabel } from "@/lib/extraction-shared";
 import { mergeWorkforceIntoCache } from "@/lib/workforce-cache";
 import { formatBytes } from "@/lib/upload-limits";
 import {
@@ -91,9 +93,46 @@ function elapsedLabel(startedAt: number) {
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
+type SessionAiReview = {
+  fileName: string;
+  status: UploadJob["status"];
+  duplicateOf?: string;
+  aiReview?: ExtractionAiReview;
+};
+
+function AiReviewSummary({ review }: { review: ExtractionAiReview }) {
+  if (!review.llmReviewed) {
+    return <span className="text-muted">{aiReviewStatusLabel(review)}</span>;
+  }
+
+  const passLabel = review.reviewPasses && review.reviewPasses > 1 ? ` (${review.reviewPasses} passes)` : "";
+
+  if (!review.fixesApplied) {
+    return <span className="text-gold">OK — no corrections needed{passLabel}</span>;
+  }
+
+  return (
+    <ul className="space-y-1.5">
+      {review.reviewPasses && review.reviewPasses > 1 ? (
+        <li className="text-[11px] uppercase tracking-wider text-muted">{review.reviewPasses} review passes</li>
+      ) : null}
+      {review.fixes.map((fix, index) => (
+        <li key={`${fix.field}-${index}`} className="text-[12px] leading-snug">
+          <span className="font-medium text-gold">{fix.field}</span>
+          <span className="text-muted"> · </span>
+          <span className="text-muted line-through">{fix.from}</span>
+          <span className="text-muted"> → </span>
+          <span>{fix.to}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export default function UploadPage() {
   const [jobs, setJobs] = useState<UploadJob[]>([]);
   const [extractions, setExtractions] = useState<CachedExtraction[]>([]);
+  const [aiReviews, setAiReviews] = useState<SessionAiReview[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [drag, setDrag] = useState(false);
@@ -231,6 +270,22 @@ export default function UploadPage() {
           if (result.extractions?.length) {
             setExtractions((prev) => [...result.extractions!, ...prev].slice(0, 120));
           }
+          if (result.reviews?.length) {
+            setAiReviews((prev) =>
+              [
+                ...result.reviews!.map((entry) => {
+                  const job = result.jobs.find((j) => j.fileName === entry.fileName);
+                  return {
+                    fileName: entry.fileName,
+                    aiReview: entry.aiReview,
+                    status: job?.status ?? "done",
+                    duplicateOf: job?.duplicateOf,
+                  };
+                }),
+                ...prev,
+              ].slice(0, 120),
+            );
+          }
         }
 
         failed += result.failed;
@@ -311,7 +366,7 @@ export default function UploadPage() {
             ? uploadConfig.persistence === "memory"
               ? "Each CV is parsed with the same extraction engine as the Data Extraction sheet. Add BLOB_READ_WRITE_TOKEN on Vercel for shared persistence."
               : "Vercel mode: one CV per request (4 MB limit). Upload and extraction use one shared analysis pipeline."
-            : "Select a folder or drop CV files. Each file is analysed and extracted with the same logic as the Data Extraction sheet — name, employer, department, position, years, and training."
+            : "Select a folder or drop CV files. Each file is analysed, AI-reviewed via OpenRouter, and auto-corrected when configured — name, employer, department, position, years, and training."
         }
       />
 
@@ -463,6 +518,45 @@ export default function UploadPage() {
         </div>
       ) : null}
 
+      {aiReviews.length ? (
+        <div className="panel mt-6 overflow-auto">
+          <div className="border-b border-line px-5 py-3">
+            <div className="text-[12px] uppercase tracking-[0.16em] text-gold">AI review results (this session)</div>
+            <div className="mt-1 text-[13px] text-muted">
+              OpenRouter AI checks each extraction against the CV and auto-applies supported corrections.
+            </div>
+          </div>
+          <table className="w-full min-w-[960px] text-left text-[13px]">
+            <thead className="text-[11px] uppercase tracking-wider text-muted">
+              <tr className="border-b border-line">
+                <th className="px-5 py-3 font-normal">File</th>
+                <th className="px-5 py-3 font-normal">Status</th>
+                <th className="px-5 py-3 font-normal">AI corrections</th>
+              </tr>
+            </thead>
+            <tbody>
+              {aiReviews.map((entry, index) => (
+                <tr key={`${entry.fileName}-${index}`} className="border-b border-line/70 align-top">
+                  <td className="max-w-[220px] truncate px-5 py-3">{entry.fileName}</td>
+                  <td className="px-5 py-3 text-muted">
+                    {entry.status === "skipped" && entry.duplicateOf
+                      ? `Duplicate of ${entry.duplicateOf}`
+                      : entry.status}
+                  </td>
+                  <td className="px-5 py-3">
+                    {entry.aiReview ? (
+                      <AiReviewSummary review={entry.aiReview} />
+                    ) : (
+                      <span className="text-muted">Not reviewed</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
       {extractions.length ? (
         <div className="panel mt-6 overflow-auto">
           <div className="flex items-center justify-between border-b border-line px-5 py-3">
@@ -479,6 +573,7 @@ export default function UploadPage() {
                 <th className="px-5 py-3 font-normal">Department</th>
                 <th className="px-5 py-3 font-normal">Position</th>
                 <th className="px-5 py-3 font-normal">Years</th>
+                <th className="px-5 py-3 font-normal">AI</th>
                 <th className="px-5 py-3 font-normal">File</th>
               </tr>
             </thead>
@@ -490,6 +585,15 @@ export default function UploadPage() {
                   <td className="px-5 py-3">{row.department}</td>
                   <td className="px-5 py-3">{row.position}</td>
                   <td className="whitespace-nowrap px-5 py-3 text-gold">{row.years}</td>
+                  <td className="px-5 py-3 text-[12px]">
+                    {row.aiReview ? (
+                      <AiReviewSummary review={row.aiReview} />
+                    ) : row.aiReviewed ? (
+                      <span className="text-gold">Reviewed</span>
+                    ) : (
+                      <span className="text-muted">—</span>
+                    )}
+                  </td>
                   <td className="max-w-[200px] truncate px-5 py-3 text-muted">{row.fileName ?? "—"}</td>
                 </tr>
               ))}
@@ -522,6 +626,12 @@ export default function UploadPage() {
                       }
                     />
                     <span className="ml-2 text-muted">{job.status}</span>
+                    {job.aiReviewed ? (
+                      <div className="mt-1 text-[12px] text-muted">
+                        AI reviewed
+                        {job.fixesApplied ? ` · ${job.fixesApplied} field${job.fixesApplied === 1 ? "" : "s"} corrected` : ""}
+                      </div>
+                    ) : null}
                     {job.duplicateOf ? <div className="mt-1 text-muted">Duplicate of {job.duplicateOf}</div> : null}
                     {job.error && job.status === "error" ? <div className="mt-1 text-rose">{job.error}</div> : null}
                   </td>

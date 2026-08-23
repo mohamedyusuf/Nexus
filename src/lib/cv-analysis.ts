@@ -1,6 +1,7 @@
 import { analyzeParsedCv, prepareAnalysisProfile } from "./analyzer";
 import { buildExtraction, type ExtractionRow } from "./extraction";
 import { inferPersonName, parseCvText, type ParsedCv } from "./parser";
+import { cleanPersonName, isLikelyPersonName, nameFromEmailLocal, nameFromFileName, pickBestPersonName } from "./person-name";
 import type { AnalysisResult, Employee } from "./types";
 
 export type CvAnalysisResult = {
@@ -9,9 +10,72 @@ export type CvAnalysisResult = {
   analysis: AnalysisResult;
 };
 
+export function preferValidSheetName(
+  extraction: ExtractionRow,
+  parsed: ParsedCv,
+  rawText: string,
+  fileName?: string,
+): string {
+  const fromSheet = cleanPersonName(extraction.name);
+  if (isLikelyPersonName(fromSheet) && !/^unknown candidate$/i.test(fromSheet)) {
+    return fromSheet;
+  }
+  return canonicalCandidateName(extraction, parsed, rawText, fileName);
+}
+
+/** Prefer AI-corrected / sheet name when local header parsing yields Unknown Candidate. */
+export function canonicalCandidateName(
+  extraction: ExtractionRow,
+  parsed: ParsedCv,
+  rawText: string,
+  fileName?: string,
+): string {
+  const resolved = resolveCandidateName(extraction, parsed, rawText, fileName);
+  const fromSheet = cleanPersonName(extraction.name);
+  if (
+    isLikelyPersonName(fromSheet) &&
+    !/^unknown candidate$/i.test(fromSheet) &&
+    (/^unknown candidate$/i.test(resolved) || !isLikelyPersonName(resolved))
+  ) {
+    return fromSheet;
+  }
+  return resolved;
+}
+
+/** Apply persisted AI review fixes onto an extraction row (for display/export). */
+export function extractionWithReviewFixes(
+  row: ExtractionRow,
+  review?: import("./extraction-shared").ExtractionAiReview,
+): ExtractionRow {
+  if (!review?.fixes?.length) return row;
+  const next = { ...row };
+  for (const fix of review.fixes) {
+    if (fix.field in next && fix.to?.trim()) {
+      next[fix.field as keyof ExtractionRow] = fix.to;
+    }
+  }
+  return next;
+}
+
+/** Canonical person name from CV content for storage and deduplication. */
+export function resolveCandidateName(
+  extraction: ExtractionRow,
+  parsed: ParsedCv,
+  rawText: string,
+  fileName?: string,
+): string {
+  const fromText = rawText.trim() ? inferPersonName(rawText) : "";
+  const fromEmail = nameFromEmailLocal(parsed.email);
+  const fromFile = nameFromFileName(fileName);
+  return pickBestPersonName(
+    [fromText, fromEmail, fromFile, parsed.name, extraction.name],
+    ["header", "email", "filename", "header", "stored"],
+  );
+}
+
 /** Single pipeline: raw CV text → profile, extraction sheet row, and workforce analysis. */
-export function analyzeCvFromText(text: string, fileName?: string): CvAnalysisResult {
-  const parsed = parseCvText(text, fileName);
+export function analyzeCvFromText(text: string): CvAnalysisResult {
+  const parsed = parseCvText(text);
   const extraction =
     parsed.extraction ??
     buildExtraction({
@@ -22,12 +86,13 @@ export function analyzeCvFromText(text: string, fileName?: string): CvAnalysisRe
       yearsExperience: parsed.yearsExperience,
       certifications: parsed.certifications,
       rawText: text,
-      fileName,
     });
 
+  const candidateName = resolveCandidateName(extraction, parsed, text);
   const synced: ParsedCv = {
     ...parsed,
-    extraction,
+    name: candidateName,
+    extraction: { ...extraction, name: candidateName },
     currentEmployer: extraction.employer === "N/A" ? parsed.currentEmployer : extraction.employer,
     currentTitle: extraction.position === "N/A" ? parsed.currentTitle : extraction.position,
     yearsExperience: Number(extraction.years.replace(/[^\d.]/g, "")) || parsed.yearsExperience,
@@ -35,7 +100,32 @@ export function analyzeCvFromText(text: string, fileName?: string): CvAnalysisRe
 
   return {
     parsed: synced,
-    extraction,
+    extraction: synced.extraction!,
+    analysis: analyzeParsedCv(synced),
+  };
+}
+
+/** Re-sync parsed profile and workforce analysis after AI-corrected extraction fields. */
+export function analysisWithExtraction(
+  result: CvAnalysisResult,
+  extraction: ExtractionRow,
+  text: string,
+  fileName?: string,
+): CvAnalysisResult {
+  const candidateName = preferValidSheetName(extraction, result.parsed, text, fileName);
+  const syncedExtraction: ExtractionRow = { ...extraction, name: candidateName };
+  const synced: ParsedCv = {
+    ...result.parsed,
+    name: candidateName,
+    extraction: syncedExtraction,
+    currentEmployer: syncedExtraction.employer === "N/A" ? result.parsed.currentEmployer : syncedExtraction.employer,
+    currentTitle: syncedExtraction.position === "N/A" ? result.parsed.currentTitle : syncedExtraction.position,
+    yearsExperience: Number(syncedExtraction.years.replace(/[^\d.]/g, "")) || result.parsed.yearsExperience,
+  };
+
+  return {
+    parsed: synced,
+    extraction: syncedExtraction,
     analysis: analyzeParsedCv(synced),
   };
 }
@@ -49,7 +139,6 @@ function employeeToParsedCv(emp: Employee): ParsedCv {
     yearsExperience: emp.yearsExperience,
     certifications: emp.certifications,
     rawText: emp.rawText,
-    fileName: emp.fileName,
   });
 
   return {
@@ -75,10 +164,10 @@ export function refreshEmployeeAnalysis(emp: Employee): Employee {
   let profile: ParsedCv;
 
   if (emp.rawText?.trim() && emp.rawText.length > 80) {
-    const parsed = analyzeCvFromText(emp.rawText, emp.fileName).parsed;
+    const parsed = analyzeCvFromText(emp.rawText).parsed;
     profile = {
       ...parsed,
-      name: emp.name || parsed.name,
+      name: parsed.name || emp.name,
       department: emp.department,
       seniority: emp.seniority,
       yearsExperience: emp.yearsExperience || parsed.yearsExperience,
@@ -98,27 +187,32 @@ export function refreshEmployeeAnalysis(emp: Employee): Employee {
   };
 }
 
-/** Re-run extraction sheet logic from stored employee data (uses latest parser rules). */
+/** Re-run extraction sheet logic from stored employee data. */
 export function extractionRowFromEmployee(emp: Employee): ExtractionRow {
-  const fileName = emp.fileName?.split("/").pop();
-  const resolvedName = inferPersonName(emp.rawText, fileName) || emp.name;
-
-  if (emp.rawText?.trim()) {
-    const rebuilt = buildExtraction({
-      name: resolvedName,
-      currentTitle: emp.currentTitle,
-      currentEmployer: emp.currentEmployer,
-      department: emp.department,
-      yearsExperience: emp.yearsExperience,
-      certifications: emp.certifications,
-      rawText: emp.rawText,
-      fileName: emp.fileName,
-    });
-    return { ...rebuilt, name: resolvedName || rebuilt.name };
+  if (emp.extraction) {
+    const row = extractionWithReviewFixes(emp.extraction, emp.extractionReview);
+    const name = preferValidSheetName(
+      row,
+      {
+        name: emp.name,
+        email: emp.email,
+      } as ParsedCv,
+      emp.rawText ?? "",
+      emp.fileName,
+    );
+    return { ...row, name: name || emp.name || row.name };
   }
 
+  if (emp.rawText?.trim()) {
+    const parsed = parseCvText(emp.rawText);
+    const extraction = parsed.extraction!;
+    const name = resolveCandidateName(extraction, { ...parsed, email: emp.email ?? parsed.email }, emp.rawText);
+    return { ...extraction, name };
+  }
+
+  const resolvedName = emp.extraction?.name || emp.name;
   if (emp.extraction) {
-    return { ...emp.extraction, name: resolvedName || emp.extraction.name };
+    return { ...emp.extraction, name: resolvedName };
   }
 
   const rebuilt = buildExtraction({
@@ -129,7 +223,6 @@ export function extractionRowFromEmployee(emp: Employee): ExtractionRow {
     yearsExperience: emp.yearsExperience,
     certifications: emp.certifications,
     rawText: emp.rawText,
-    fileName: emp.fileName,
   });
   return { ...rebuilt, name: resolvedName };
 }
@@ -142,10 +235,11 @@ export function employeeFieldsFromAnalysis(
   source: Employee["source"],
 ): Omit<Employee, "createdAt" | "updatedAt"> {
   const { parsed, extraction, analysis } = result;
+  const name = preferValidSheetName(extraction, parsed, text, fileName);
   return {
     id,
     source,
-    name: parsed.name,
+    name,
     email: parsed.email,
     phone: parsed.phone,
     location: parsed.location,
@@ -161,6 +255,6 @@ export function employeeFieldsFromAnalysis(
     fileName,
     skills: parsed.skills,
     analysis,
-    extraction,
+    extraction: { ...extraction, name },
   };
 }

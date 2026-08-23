@@ -87,7 +87,7 @@ interface StoreEmp {
 }
 
 function rowFromParse(text: string, fileName: string): ExtractionRow {
-  const parsed = parseCvText(text, fileName);
+  const parsed = parseCvText(text);
   return parsed.extraction!;
 }
 
@@ -97,8 +97,7 @@ function rowFromStore(emp: StoreEmp): ExtractionRow | null {
 }
 
 function storeRowRebuilt(emp: StoreEmp): ExtractionRow {
-  const fileName = emp.fileName?.split("/").pop();
-  const resolvedName = inferPersonName(emp.rawText ?? "", fileName);
+  const resolvedName = inferPersonName(emp.rawText ?? "");
   return buildExtraction({
     name: resolvedName,
     currentTitle: emp.currentTitle,
@@ -107,7 +106,6 @@ function storeRowRebuilt(emp: StoreEmp): ExtractionRow {
     yearsExperience: emp.yearsExperience,
     certifications: emp.certifications,
     rawText: emp.rawText,
-    fileName: emp.fileName,
   });
 }
 

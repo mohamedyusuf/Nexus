@@ -3,6 +3,7 @@ import { EXTRACTION_BATCH_SIZE } from "@/lib/extraction";
 import { extractionRowFromEmployee } from "@/lib/cv-analysis";
 import { compileSourceAudit, skippedFromAudit, uniqueEmployeesByFirstSeen } from "@/lib/audit";
 import { buildExtractionWorkbook, extractionDownloadHeaders } from "@/lib/export-extraction";
+import type { ExtractionRowWithReview } from "@/lib/extraction-shared";
 import { persistenceMode } from "@/lib/persistence";
 import { listAudit, listEmployees, listJobs } from "@/lib/store";
 
@@ -13,7 +14,14 @@ async function buildPayload(source: string) {
   if (source) employees = employees.filter((employee) => employee.source === source);
 
   const uniqueEmployees = uniqueEmployeesByFirstSeen(employees);
-  const rows = uniqueEmployees.map((employee) => extractionRowFromEmployee(employee));
+  const rows: ExtractionRowWithReview[] = uniqueEmployees.map((employee) => ({
+    ...extractionRowFromEmployee(employee),
+    fileName: employee.fileName,
+    employeeId: employee.id,
+    aiReview: employee.extractionReview,
+    aiReviewed: employee.extractionReview?.llmReviewed,
+    fixesApplied: employee.extractionReview?.fixesApplied ?? 0,
+  }));
   const audit = compileSourceAudit(employees, await listJobs(), await listAudit());
   const skipped = skippedFromAudit(audit);
 

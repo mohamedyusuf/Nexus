@@ -1,31 +1,13 @@
-import { cleanPersonName, isLikelyPersonName, nameFromFileName, pickBestPersonName } from "./person-name";
+import { cleanPersonName, isLikelyPersonName, nameFromEmailLocal, pickBestPersonName } from "./person-name";
+import type { ExtractionRow } from "./extraction-shared";
 
-export interface ExtractionRow {
-  name: string;
-  employer: string;
-  department: string;
-  position: string;
-  years: string;
-  training: string;
-}
-
-export const EXTRACTION_HEADERS = [
-  "Name",
-  "Current/Most Recent Bank or Employer",
-  "Department",
-  "Position",
-  "Total Years of Professional Experience",
-  "Training Programs & Certifications",
-] as const;
-
-export const EXTRACTION_DISPLAY_HEADERS: { label: string; full: string; key: keyof ExtractionRow }[] = [
-  { label: "Name", full: EXTRACTION_HEADERS[0], key: "name" },
-  { label: "Employer", full: EXTRACTION_HEADERS[1], key: "employer" },
-  { label: "Department", full: EXTRACTION_HEADERS[2], key: "department" },
-  { label: "Position", full: EXTRACTION_HEADERS[3], key: "position" },
-  { label: "Experience", full: EXTRACTION_HEADERS[4], key: "years" },
-  { label: "Training & certifications", full: EXTRACTION_HEADERS[5], key: "training" },
-];
+export type { ExtractionRow } from "./extraction-shared";
+export {
+  EXTRACTION_BATCH_SIZE,
+  EXTRACTION_DISPLAY_HEADERS,
+  EXTRACTION_HEADERS,
+  splitTrainingItems,
+} from "./extraction-shared";
 
 const EMPLOYERS = [
   "Commercial International Bank",
@@ -155,10 +137,10 @@ const EMPLOYERS = [
 ];
 
 const EMPLOYER_VERB =
-  /\b(maintaining|understood|assessed|ensuring|delivering|managed|handled|processed|collaborated|identified|resolved|validated|demonstrated|seeking|looking|aiming|results|driven|experienced|highly|motivated|organization|responsibilit|understood|appropriate|tailored|navigate|confident|writing|formally|express|saved|costs|increasing|profits|exceeding|open|supporting|handling|during|property|insurance|achievement|solutions|complaints|branch|targets|speed|accuracy|million|annually|leadership|collaboration|sure|there|make|manage|liaise|audits|annual|supervise|review|support|prepare|collabora)\b/i;
+  /\b(maintaining|understood|assessed|ensuring|delivering|managed|handled|processed|collaborated|identified|resolved|validated|demonstrated|seeking|looking|aiming|results|driven|experienced|highly|motivated|organization|responsibilit|understood|appropriate|tailored|navigate|confident|writing|formally|express|saved|costs|increasing|profits|exceeding|open|supporting|handling|during|property|insurance|achievement|solutions|complaints|branch|targets|speed|accuracy|million|annually|leadership|collaboration|sure|there|make|manage|liaise|audits|annual|supervise|review|support|prepare|collabora|acquire|acquiring|high-potential|reasoning|responsible|performing|field work|summer of|north coast|clear financial|design\)\s+to)\b/i;
 
 const EMPLOYER_JUNK =
-  /\b(key skills|skills|summary|objective|organization and|personal information|military status|marital status|references|duties|responsibilities|professional summary|work history|contact information)\b/i;
+  /\b(key skills|skills|summary|objective|organization and|personal information|military status|marital status|references|duties|responsibilities|professional summary|work history|contact information|in summer of|north coast|dreams market|financial transactions)\b/i;
 
 const COMPANY_HINT =
   /\b(bank|group|company|corp|corporation|holding|insurance|brokerage|securities|fintech|solutions|institute|hospital|market|egypt|misr|canal|international|financial|capital|leasing|telecom|consulting|services|foundation|n\.?v\.?|s\.?a\.?e\.?|llc|ltd|egyptian|sanpaolo|mashreq|fawry|allianz|vodafone|orange|teleperformance|orascom|pioneers|fintrek|brokerage|design|hydraulic|metlife|masar|cola|app|radio|technocoat|glamex|talent|mindspace|kilvvr|investment|urban|salam|middle east|mot\b|hdl\b|fawry|eg bank)\b/i;
@@ -194,7 +176,10 @@ const DATE_LED_ROLE_RE =
   /^(\d{2}\/\d{4})\s*[–—-]\s*(Present|Current|Now|\d{2}\/\d{4})\s+(.+)$/i;
 
 const BULLET_VERB_LINE =
-  /^(lead|optimize|scale|direct|orchestrate|govern|managed|develop|built|generated|created|oversaw|delivered|initiated|branded|impact|related|driven|execute|monitor|assess|negotiate|design|align|support|report|automate|enhance|streamline|capture|designed|automated|led|create|work|helped|exposure|working|maintaining|providing|acknowledging|processing)\b/i;
+  /^(lead|optimize|scale|direct|orchestrate|govern|managed|develop|built|generated|created|oversaw|delivered|initiated|branded|impact|related|driven|execute|monitor|assess|negotiate|design|align|support|report|automate|enhance|streamline|capture|designed|automated|led|create|work|helped|exposure|working|maintaining|providing|acknowledging|processing|consistently|trained|exceeded|achieved|contributed|ensuring|collaborating|recognized|recognised|promoted|acquire|acquiring)\b/i;
+
+const INVALID_ROLE_TITLE =
+  /^to:\s*|^dear\s+|human resources department$|^\d+\s*%\s*|exceeded.*target|consistently exceeded|contributed to \d|trained and supported|enhance adoption|team members on|^promoted from\b|^recognized for\b|^recognised for\b|^combining strong\b|^I work as\b|^I worked as\b|^I['']?m responsible\b|^I['']?d worked\b/;
 
 const LOCATION_HINT = /\b(new cairo|cairo|giza|alexandria|egypt|remote|dubai|riyadh|jeddah|london)\b/i;
 
@@ -215,10 +200,11 @@ export function normalizeCvText(text: string): string {
 const RANGE_RE =
   /((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2}),?\s*\d{4}|\b(?:19|20)\d{2}\b)\s*(?:[-–—]|to)\s*((?:present|current|now|till now|till date|to date|recent|ongoing)|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2}),?\s*\d{4}|\b(?:19|20)\d{2}\b)/gi;
 
-export const EXTRACTION_BATCH_SIZE = 15;
-
 const EXCLUDED_ROLE =
-  /\b(?:summer\s+|university\s+|student\s+|graduate\s+)?intern(?:ship)?s?\b|\bteaching assistant\b|\bresearch assistant\b|\bsummer training\b|\btrainee student\b/i;
+  /\b(?:summer\s+|university\s+|student\s+|graduate\s+)?intern(?:ship)?s?\b|\bteaching assistant\b|\bresearch assistant\b|\bsummer training\b|\btrainee student\b|\bpractical training\b|\bpractical experience\b|\bindustrial training\b|\bco-op\b|\bcooperative training\b|\bfield training\b|\battachment program\b|\bstudent trainee\b|\bgraduate trainee\b|\bvirtual internship\b|\btraining period\b/i;
+
+const NON_WORK_EXPERIENCE =
+  /\b(intern(?:ship)?s?|summer intern|summer training|trainee|trained in|training period|virtual training|simulation day|practical training|practical experience|co-op|cooperative training|industrial training|field training|attachment program|student trainee|graduate trainee|graduation project|thesis project)\b/i;
 
 function normalizeHeadingLine(line: string) {
   return line
@@ -239,11 +225,17 @@ function isSectionHeading(line: string): boolean {
 function isValidJobTitle(title: string): boolean {
   const cleaned = normalizeHeadingLine(title);
   if (!cleaned || cleaned.length < 3) return false;
+  if (cleaned.length > 90) return false;
+  if (INVALID_ROLE_TITLE.test(cleaned)) return false;
   if (isSectionHeading(cleaned)) return false;
   if (EXCLUDED_ROLE.test(cleaned)) return false;
   if (/^(present|current|now|n\/a)$/i.test(cleaned)) return false;
-  return TITLE_RE.test(cleaned) || /\b(creator|designer|developer|trainee|dispatcher|specialist|banker|accountant|officer|analyst|manager|representative|coordinator|head|director|advisor|consultant|engineer|agent|planner|supervisor|lead|intern|sales|processor|avp|vp|generalist|teller|administrator|assistant|technician|operator|executive|associate|architect)\b/i.test(cleaned);
+  if (JOB_ACHIEVEMENT_LINE.test(cleaned) && !TITLE_RE.test(cleaned.split(/\s+/).slice(0, 4).join(" "))) return false;
+  return TITLE_RE.test(cleaned) || /\b(creator|designer|developer|trainee|dispatcher|specialist|banker|accountant|officer|analyst|manager|representative|coordinator|head|director|advisor|consultant|engineer|agent|planner|supervisor|lead|intern|sales|processor|avp|vp|generalist|teller|administrator|assistant|technician|operator|executive|associate|architect|advisor)\b/i.test(cleaned);
 }
+
+const JOB_ACHIEVEMENT_LINE =
+  /^\s*(delivered|managed|achieved|provided|implemented|developed|conducted|supported|maintained|ensured|collaborated|assisted|prepared|handled|coordinated|supervised|led|built|created|designed|optimized|streamlined|increased|decreased|reduced|improved|negotiated|presented|trained clients|customer service)\b/i;
 
 const ACADEMIC_TRAINING =
   /bachelor|master'?s|\bmba\b|\bphd\b|b\.sc|\bbsc\b|m\.sc|\bmsc\b|faculty of|high school|thanaweya|university degree|graduation project|b\.com\b|bachelor'?s/i;
@@ -251,11 +243,13 @@ const ACADEMIC_TRAINING =
 const PERSONAL_INFO =
   /\b(date of birth|d\.?o\.?b\.?|born on|birthday|birth date|place of birth|marital status|nationality|military status|religion|gender|address|phone|email|linkedin)\b/i;
 
-const INTERNSHIP_TRAINING =
-  /\b(intern(?:ship)?s?|summer intern|summer training|trainee|trained in|training period|virtual training|simulation day)\b/i;
+const INTERNSHIP_TRAINING = NON_WORK_EXPERIENCE;
+
+const COLLEGE_COURSE =
+  /\b(at faculty|faculty of|university course|undergraduate course|coursework|semester project|academic course|fundamental of\b.*\bfaculty\b|\bfundamentals?\b.*\bfaculty\b|college course|during (?:my|university|college|studies))\b/i;
 
 const KNOWN_CREDENTIAL =
-  /\b(icdl|cpa|cfa|frm|pmp|itil|cisa|cism|cissp|ccna|csdg|cma|acca|cia|istqb|cisi|az-900|prince2|pfad|ead|pfa|fra|ifrs|six sigma)\b/i;
+  /\b(icdl|cpa|cfa|frm|pmp|itil|cisa|cism|cissp|ccna|csdg|cma|acca|cia|istqb|cisi|az-900|prince2|pfad|ead|pfa|fra|ifrs|six sigma|copc)\b/i;
 
 const CERT_VERB =
   /certified|certificate|certification|licensed|licence|credential|nanodegree|professional diploma/i;
@@ -263,7 +257,8 @@ const CERT_VERB =
 const PROFESSIONAL_ISSUER =
   /egyptian banking institute|\bebi\b|cisi|coursera|udemy|datacamp|udacity|\bedx\b|global knowledge|yat\b|financial regulatory|fra\b|libf|pmi\b|isaca|isc2/i;
 
-function parseDateToken(token: string, asOf = EXPERIENCE_AS_OF): Date | null {
+function parseDateToken(token: string | undefined | null, asOf = EXPERIENCE_AS_OF): Date | null {
+  if (!token) return null;
   const t = token.trim().replace(/,/g, " ").replace(/[()]/g, "").replace(/\.$/, "");
   if (/^(present|current|now|till now|till date|to date|recent|ongoing)$/i.test(t)) return asOf;
   const dmy = t.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
@@ -331,99 +326,168 @@ function mergeIntervals(intervals: { start: number; end: number }[]): number {
   return ms / (365.25 * 24 * 60 * 60 * 1000);
 }
 
+function experienceSnippet(body: string, idx: number, matchLen: number): string {
+  return body.slice(Math.max(0, idx - 220), Math.min(body.length, idx + matchLen + 280));
+}
+
+/** True when a date range belongs to internship, academic placement, or pre-career training — not counted as work tenure. */
+function isNonWorkExperienceSnippet(snippet: string): boolean {
+  if (EXCLUDED_ROLE.test(snippet)) return true;
+  if (NON_WORK_EXPERIENCE.test(snippet)) return true;
+  if (/\btrainee\b/i.test(snippet) && /\b(student|university|graduate|faculty|college|intern)\b/i.test(snippet)) {
+    return true;
+  }
+  if (/\b(volunteer|unpaid|extracurricular|student activity|committee member)\b/i.test(snippet)) return true;
+  const eduOnly =
+    /\b(university|faculty|college|school)\b/i.test(snippet) &&
+    !/\b(bank|insurance|financial|corporate|employer|company|institute of banking|ebi)\b/i.test(snippet);
+  if (eduOnly && /\b(trainee|intern|student)\b/i.test(snippet)) return true;
+  return false;
+}
+
+function addWorkInterval(
+  intervals: { start: number; end: number }[],
+  body: string,
+  idx: number,
+  matchLen: number,
+  start: Date | null,
+  end: Date | null,
+) {
+  if (!start || !end || end.getTime() < start.getTime()) return;
+  if (isNonWorkExperienceSnippet(experienceSnippet(body, idx, matchLen))) return;
+  intervals.push({ start: start.getTime(), end: end.getTime() });
+}
+
+type EducationWindow = { startYear: number; endYear: number; graduationYears: number[] };
+
+function extractEducationWindow(text: string): EducationWindow {
+  const normalized = normalizeCvText(text);
+  const edu = section(
+    normalized,
+    /(?:^|\n)\s*(?:education|academic background|qualifications|educational background)\b/im,
+    /\n(?:experience|work experience|professional experience|skills|certif|training|languages|projects)\b/i,
+  );
+  const hay = edu || normalized.slice(0, 3500);
+  const graduationYears = [
+    ...hay.matchAll(/\b(?:graduated|graduation|degree awarded|completed).{0,40}?\(?\s*(20\d{2}|19\d{2})\)?/gi),
+    ...hay.matchAll(/\b(20\d{2}|19\d{2})\s*(?:-\s*(?:present|now|current))?\s*(?:$|\)|,|\n)/gi),
+  ]
+    .map((m) => Number(m[1]))
+    .filter((y) => y >= 1985 && y <= EXPERIENCE_AS_OF.getFullYear() + 1);
+
+  const allYears = [...hay.matchAll(/\b(19|20)\d{2}\b/g)]
+    .map((m) => Number(m[0]))
+    .filter((y) => y >= 1985 && y <= EXPERIENCE_AS_OF.getFullYear() + 2);
+
+  const grad = graduationYears.length ? Math.max(...graduationYears) : allYears.length ? Math.max(...allYears) : 0;
+  const startYear = allYears.length ? Math.min(...allYears) : grad ? grad - 4 : 0;
+  const endYear = grad || (allYears.length ? Math.max(...allYears) : 0);
+
+  return {
+    startYear,
+    endYear,
+    graduationYears: [...new Set(graduationYears.length ? graduationYears : grad ? [grad] : allYears.slice(-2))],
+  };
+}
+
+function isCollegeEraCourse(item: string, window: EducationWindow): boolean {
+  const cleaned = item.trim();
+  if (COLLEGE_COURSE.test(cleaned)) return true;
+  if (/\bfundamental(s)?\s+of\b/i.test(cleaned) && /\bfaculty\b/i.test(cleaned)) return true;
+  if (/\b(university|faculty|college)\b/i.test(cleaned) && !PROFESSIONAL_ISSUER.test(cleaned) && !KNOWN_CREDENTIAL.test(cleaned)) {
+    if (!CERT_VERB.test(cleaned) || /\bfaculty\b/i.test(cleaned)) return true;
+  }
+  const yearMatch = cleaned.match(/\b(19|20)\d{2}\b/g);
+  if (yearMatch && window.startYear && window.endYear) {
+    for (const token of yearMatch) {
+      const y = Number(token);
+      if (y >= window.startYear - 1 && y <= window.endYear + 1) {
+        if (!PROFESSIONAL_ISSUER.test(cleaned) && !KNOWN_CREDENTIAL.test(cleaned) && !/\b(ebi|auc|cisi|bank|institute of banking)\b/i.test(cleaned)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 export function extractYearsOfExperience(text: string, fallback = 0): number {
-  const body = experienceBlock(normalizeCvText(text)) || normalizeCvText(text);
+  const normalized = normalizeCvText(text);
+  const body = experienceBlock(normalized);
   const intervals: { start: number; end: number }[] = [];
 
-  for (const match of body.matchAll(RANGE_RE)) {
-    const start = parseDateToken(match[1]);
-    const end = parseDateToken(match[2]);
-    if (!start || !end || end.getTime() < start.getTime()) continue;
-    const idx = match.index ?? 0;
-    const snippet = body.slice(Math.max(0, idx - 160), Math.min(body.length, idx + (match[0].length + 220)));
-    if (EXCLUDED_ROLE.test(snippet)) continue;
-    intervals.push({ start: start.getTime(), end: end.getTime() });
-  }
+  if (body.trim().length > 40) {
+    for (const match of body.matchAll(RANGE_RE)) {
+      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), parseDateToken(match[2]));
+    }
 
-  const fromToRe =
-    /\bfrom\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s*\d{4}|\d{4})\s+(?:to|till|until)\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s*\d{4}|\d{4}|present|current|now|till now|to date)/gi;
-  for (const match of body.matchAll(fromToRe)) {
-    const start = parseDateToken(match[1]);
-    const end = parseDateToken(match[2]);
-    if (!start || !end || end.getTime() < start.getTime()) continue;
-    const idx = match.index ?? 0;
-    const snippet = body.slice(Math.max(0, idx - 160), Math.min(body.length, idx + (match[0].length + 220)));
-    if (EXCLUDED_ROLE.test(snippet)) continue;
-    intervals.push({ start: start.getTime(), end: end.getTime() });
-  }
+    const fromToRe =
+      /\bfrom\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s*\d{4}|\d{4})\s+(?:to|till|until)\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s*\d{4}|\d{4}|present|current|now|till now|to date)/gi;
+    for (const match of body.matchAll(fromToRe)) {
+      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), parseDateToken(match[2]));
+    }
 
-  const mmYyyyRangeRe = /\b(\d{1,2}\s*\/\s*\d{4})\s*[–—-]\s*(\d{1,2}\s*\/\s*\d{4}|present|current|now)\b/gi;
-  for (const match of body.matchAll(mmYyyyRangeRe)) {
-    const start = parseDateToken(match[1].replace(/\s+/g, ""));
-    const end = parseDateToken(match[2].replace(/\s+/g, ""));
-    if (!start || !end || end.getTime() < start.getTime()) continue;
-    intervals.push({ start: start.getTime(), end: end.getTime() });
-  }
+    const mmYyyyRangeRe = /\b(\d{1,2}\s*\/\s*\d{4})\s*[–—-]\s*(\d{1,2}\s*\/\s*\d{4}|present|current|now)\b/gi;
+    for (const match of body.matchAll(mmYyyyRangeRe)) {
+      addWorkInterval(
+        intervals,
+        body,
+        match.index ?? 0,
+        match[0].length,
+        parseDateToken(match[1].replace(/\s+/g, "")),
+        parseDateToken(match[2].replace(/\s+/g, "")),
+      );
+    }
 
-  const monthRangeRe =
-    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{4})\s*[–—-]\s*(?:(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*(\d{4})|(present|current|now))\b/gi;
-  for (const match of body.matchAll(monthRangeRe)) {
-    const start = parseDateToken(`${match[1]} ${match[2]}`);
-    const end = match[4] ? parseDateToken(`${match[3]} ${match[4]}`) : parseDateToken(match[3] ?? "present");
-    if (!start || !end || end.getTime() < start.getTime()) continue;
-    intervals.push({ start: start.getTime(), end: end.getTime() });
-  }
+    const monthRangeRe =
+      /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{4})\s*[–—-]\s*(?:(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*(\d{4})|(present|current|now))\b/gi;
+    for (const match of body.matchAll(monthRangeRe)) {
+      const start = parseDateToken(`${match[1]} ${match[2]}`);
+      const end = match[4] ? parseDateToken(`${match[3]} ${match[4]}`) : parseDateToken(match[3] ?? "present");
+      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, start, end);
+    }
 
-  const tillPresentRe =
-    /\b((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4})\s+till\s+(?:present|now|current)\b/gi;
-  for (const match of body.matchAll(tillPresentRe)) {
-    const start = parseDateToken(match[1]);
-    if (!start) continue;
-    intervals.push({ start: start.getTime(), end: EXPERIENCE_AS_OF.getTime() });
-  }
+    const tillPresentRe =
+      /\b((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4})\s+till\s+(?:present|now|current)\b/gi;
+    for (const match of body.matchAll(tillPresentRe)) {
+      const start = parseDateToken(match[1]);
+      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, start, EXPERIENCE_AS_OF);
+    }
 
-  const tillMonthRe =
-    /\b((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4})\s+till\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*\d{4})\b/gi;
-  for (const match of body.matchAll(tillMonthRe)) {
-    const start = parseDateToken(match[1]);
-    const end = parseDateToken(match[2]);
-    if (!start || !end || end.getTime() < start.getTime()) continue;
-    intervals.push({ start: start.getTime(), end: end.getTime() });
-  }
+    const tillMonthRe =
+      /\b((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4})\s+till\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*\d{4})\b/gi;
+    for (const match of body.matchAll(tillMonthRe)) {
+      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), parseDateToken(match[2]));
+    }
 
-  const startingTillRe =
-    /\b(?:starting\s+)?((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4}|\d{2}\/\d{4})\s+till\s+(?:now|present|current)\b/gi;
-  for (const match of body.matchAll(startingTillRe)) {
-    const start = parseDateToken(match[1]);
-    if (!start) continue;
-    intervals.push({ start: start.getTime(), end: EXPERIENCE_AS_OF.getTime() });
-  }
+    const startingTillRe =
+      /\b(?:starting\s+)?((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4}|\d{2}\/\d{4})\s+till\s+(?:now|present|current)\b/gi;
+    for (const match of body.matchAll(startingTillRe)) {
+      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), EXPERIENCE_AS_OF);
+    }
 
-  const fromTillRe =
-    /\bfrom\s+\(?(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{1,2}\s*\/\s*\d{4}|\d{4})\)?\s+(?:till\s+(?:now|present|current)|present|current|now)\b/gi;
-  for (const match of body.matchAll(fromTillRe)) {
-    const start = parseDateToken(match[1].replace(/\s+/g, ""));
-    const endToken = match[0].match(/till\s+(\d{1,2}\s*\/\s*\d{4}|now|present|current)/i)?.[1] ?? "present";
-    const end = parseDateToken(endToken.replace(/\s+/g, ""));
-    if (!start || !end || end.getTime() < start.getTime()) continue;
-    intervals.push({ start: start.getTime(), end: end.getTime() });
-  }
+    const fromTillRe =
+      /\bfrom\s+\(?(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{1,2}\s*\/\s*\d{4}|\d{4})\)?\s+(?:till\s+(?:now|present|current)|present|current|now)\b/gi;
+    for (const match of body.matchAll(fromTillRe)) {
+      const start = parseDateToken(match[1].replace(/\s+/g, ""));
+      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, start, EXPERIENCE_AS_OF);
+    }
 
-  const sectorTillRe =
-    /\b(?:from|)\s*(\d{4})\s+(?:till|to)\s+(?:now|present|current)\b/gi;
-  for (const match of body.matchAll(sectorTillRe)) {
-    const idx = match.index ?? 0;
-    const snippet = body.slice(Math.max(0, idx - 120), idx);
-    if (!/(?:sector|national bank|banking|product development|mortgage|auto loan)/i.test(snippet)) continue;
-    const start = parseDateToken(match[1]);
-    if (!start) continue;
-    intervals.push({ start: start.getTime(), end: EXPERIENCE_AS_OF.getTime() });
+    const sectorTillRe = /\b(?:from|)\s*(\d{4})\s+(?:till|to)\s+(?:now|present|current)\b/gi;
+    for (const match of body.matchAll(sectorTillRe)) {
+      const idx = match.index ?? 0;
+      const snippet = experienceSnippet(body, idx, match[0].length);
+      if (!/(?:sector|national bank|banking|product development|mortgage|auto loan)/i.test(snippet)) continue;
+      if (isNonWorkExperienceSnippet(snippet)) continue;
+      const start = parseDateToken(match[1]);
+      addWorkInterval(intervals, body, idx, match[0].length, start, EXPERIENCE_AS_OF);
+    }
   }
 
   const summed = mergeIntervals(intervals);
   if (summed > 0) {
     const rounded = Math.max(0.1, Math.round(summed * 10) / 10);
-    const stated = [...text.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*years?(?:\s+in|\s+of)?(?:\s+professional)?(?:\s+(?:experience|qa|quality|leadership|banking))?/gi)]
+    const stated = [...normalized.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*years?(?:\s+in|\s+of)?\s+professional(?:\s+(?:experience|banking|qa|quality|leadership))?/gi)]
       .map((m) => Number(m[1]))
       .filter((n) => n >= 0.1 && n < 45);
     if (stated.length) {
@@ -433,7 +497,7 @@ export function extractYearsOfExperience(text: string, fallback = 0): number {
     return Math.min(rounded, 35);
   }
 
-  const stated = [...text.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*years?(?:\s+in|\s+of)?(?:\s+professional)?(?:\s+(?:experience|qa|quality|leadership|banking))?/gi)]
+  const stated = [...normalized.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*years?(?:\s+in|\s+of)?\s+professional(?:\s+(?:experience|banking|qa|quality|leadership))?/gi)]
     .map((m) => Number(m[1]))
     .filter((n) => n >= 0.1 && n < 45);
   if (stated.length) return Math.round(Math.max(...stated) * 10) / 10;
@@ -464,6 +528,8 @@ function cleanCompany(raw: string): string {
     .replace(/^\d+[-.)]\s*/, "")
     .replace(/\s*[-,|]\s*(?:New Cairo|Cairo|Giza|Alexandria|Egypt|Remote|Dubai|Riyadh|Mohandessin|Heliopolis).*$/i, "")
     .replace(/\s+\d{4}\b.*$/, "")
+    .replace(/\s*\(\s*\d{4}\s*[-–—]\s*$/i, "")
+    .replace(/\s+\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*$/i, "")
     .replace(/\s+\b(?:Present|Current|now)\b.*$/i, "")
     .replace(/^\s*(?:at|with|for)\s+/i, "")
     .replace(/\s+/g, " ")
@@ -491,6 +557,13 @@ function isLikelyEmployer(raw: string): boolean {
   const words = company.split(/\s+/).filter(Boolean);
   if (words.length > 9) return false;
   if (company.endsWith(".") && words.length >= 4) return false;
+  if (/^\w*\)\s+to\b/i.test(company)) return false;
+  if (/^and design\)/i.test(company)) return false;
+  if (/^I['']?m responsible/i.test(company)) return false;
+  if (/^clear financial reasoning/i.test(company)) return false;
+  if (/^Acquire high-potential/i.test(company)) return false;
+  if (/\bwork visits over\b/i.test(company)) return false;
+  if (/^d work\b/i.test(company)) return false;
   if (TITLE_ONLY.test(company) && !COMPANY_HINT.test(company)) return false;
   if (words.length >= 5 && !COMPANY_HINT.test(company) && TITLE_ONLY.test(company)) return false;
   return true;
@@ -537,12 +610,18 @@ function normalizePositionTitle(title: string): string {
 
 function cleanJobTitle(line: string): string {
   if (isSectionHeading(line)) return "";
-  const stripped = line
+  let stripped = line
     .replace(/^[A-Z][a-z]+(?:\s+(?:El[- ]?)?[A-Z][a-z'-]+){0,4}\s+(?=AVP|Assistant Vice President|Head of|Senior|Personal|Private|Relationship|SME|Call Center)/i, "")
     .replace(/^[A-Z]{2,}\s+[A-Z][a-z]+(?:\s+[A-Z][a-z'-]+){0,2}\s+(?=AVP|Head of)/i, "")
     .replace(/^I WORK(?:ED)? AS AN?\s+/i, "")
     .replace(/^I WORK(?:ED)? AT\s+/i, "")
     .replace(/^works as\s+/i, "");
+  const narrative = stripped.match(/^I work(?:ed)? as (?:an? )?(.+?)(?:\s+(?:for|at|in)\s+|$)/i);
+  if (narrative?.[1]) stripped = narrative[1];
+  const promoted = stripped.match(/^promoted from .+ to\s+(.+)$/i);
+  if (promoted?.[1]) stripped = promoted[1];
+  const colonSplit = stripped.match(/^[^:]+:\s*(.+?)(?:\s*-\s*(?:present|current|now))?\.?\s*$/i);
+  if (colonSplit?.[1] && TITLE_RE.test(colonSplit[1])) stripped = colonSplit[1];
   const parenTitle = stripped.match(/\(([^)]+(?:manager|officer|agent|analyst|head|leader|representative|specialist|banker|director|advisor|planner|coordinator|accountant)[^)]*)\)/i);
   const title = normalizePositionTitle(
     (parenTitle ? parenTitle[1].replace(/[`'"]/g, "") : stripped)
@@ -717,6 +796,9 @@ export interface ParsedExperienceRole {
   title: string;
   company: string;
   isPresent: boolean;
+  startDate?: Date | null;
+  endDate?: Date | null;
+  isInternship?: boolean;
 }
 
 function trimToExperienceContent(block: string): string {
@@ -787,7 +869,130 @@ function pushRole(roles: ParsedExperienceRole[], role: ParsedExperienceRole) {
   if (/^I TRAINED\b/i.test(role.title)) return;
   if (/^I WORKED AS\b/i.test(role.title) || /^I WORK AS\b/i.test(role.title)) return;
   if (BULLET_VERB_LINE.test(role.title) && role.title.length > 35) return;
-  roles.push(role);
+  const hay = `${role.title} ${role.company}`;
+  roles.push({
+    ...role,
+    isInternship: role.isInternship ?? isInternshipRole(hay),
+  });
+}
+
+function isInternshipRole(hay: string): boolean {
+  return isNonWorkExperienceSnippet(hay);
+}
+
+function isAcademicOrInvalidRoleTitle(title: string): boolean {
+  if (!title) return true;
+  if (/^graduated\b/i.test(title)) return true;
+  if (/@\s*(university|faculty|college|school|institute)\b/i.test(title)) return true;
+  if (/\b(university|faculty|college|school)\b/i.test(title) && !/\b(bank|insurance|financial|institute of banking)\b/i.test(title)) {
+    return true;
+  }
+  if (/^(education|bachelor|master|diploma|degree|student)\b/i.test(title)) return true;
+  if (/^(oct|jan|feb|mar|apr|may|jun|jul|aug|sep|nov|dec)\b/i.test(title) && /\d{4}/.test(title)) return true;
+  return false;
+}
+
+function roleContextHay(text: string, role: ParsedExperienceRole): string {
+  const normalized = normalizeCvText(text);
+  const needles = [
+    role.company?.length >= 4 ? role.company : "",
+    ...role.title.split(/\s+/).slice(0, 4),
+  ].filter((n) => n.length >= 4);
+
+  for (const needle of needles) {
+    const idx = normalized.toLowerCase().indexOf(needle.toLowerCase());
+    if (idx >= 0) {
+      return normalized.slice(Math.max(0, idx - 120), Math.min(normalized.length, idx + 360));
+    }
+  }
+  const titleNeedle = role.title.split(/\s+/).slice(0, 3).join(" ").toLowerCase();
+  if (titleNeedle.length >= 5) {
+    const idx = normalized.toLowerCase().indexOf(titleNeedle);
+    if (idx >= 0) return normalized.slice(Math.max(0, idx - 120), Math.min(normalized.length, idx + 360));
+  }
+  return "";
+}
+
+function parseRoleDatesFromContext(hay: string): {
+  startDate: Date | null;
+  endDate: Date | null;
+  isPresent: boolean;
+} {
+  let startDate: Date | null = null;
+  let endDate: Date | null = null;
+  let isPresent = false;
+
+  const rangeMatch = [...hay.matchAll(RANGE_RE)][0];
+  if (rangeMatch) {
+    startDate = parseDateToken(rangeMatch[1]);
+    endDate = parseDateToken(rangeMatch[2]);
+    isPresent = /present|current|now/i.test(rangeMatch[2]);
+  }
+
+  if (!startDate) {
+    const monthRange = hay.match(
+      /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{4})\s*[–—-]\s*(?:(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*(\d{4})|(present|current|now))\b/i,
+    );
+    if (monthRange) {
+      startDate = parseDateToken(`${monthRange[1]} ${monthRange[2]}`);
+      if (monthRange[4]) endDate = parseDateToken(`${monthRange[3]} ${monthRange[4]}`);
+      else {
+        endDate = parseDateToken(monthRange[3] ?? "present");
+        isPresent = /present|current|now/i.test(monthRange[3] ?? "");
+      }
+    }
+  }
+
+  if (!startDate) {
+    const tillPresent = hay.match(
+      /\b((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4})\s+till\s+(?:present|now|current)\b/i,
+    );
+    if (tillPresent) {
+      startDate = parseDateToken(tillPresent[1]);
+      endDate = EXPERIENCE_AS_OF;
+      isPresent = true;
+    }
+  }
+
+  if (!startDate) {
+    const yearRange = hay.match(/\b(20\d{2}|19\d{2})\s*[–—-]\s*(20\d{2}|19\d{2}|present|current|now)\b/i);
+    if (yearRange) {
+      startDate = parseDateToken(yearRange[1]);
+      endDate = parseDateToken(yearRange[2]);
+      isPresent = /present|current|now/i.test(yearRange[2]);
+    }
+  }
+
+  if (startDate && !endDate) {
+    endDate = isPresent ? EXPERIENCE_AS_OF : startDate;
+  }
+  if (endDate && startDate && endDate.getTime() < startDate.getTime()) {
+    endDate = null;
+  }
+
+  return { startDate, endDate, isPresent };
+}
+
+function enrichRolesWithDates(text: string, roles: ParsedExperienceRole[]): ParsedExperienceRole[] {
+  return roles.map((role) => {
+    const hay = roleContextHay(text, role);
+    const parsed = hay ? parseRoleDatesFromContext(hay) : { startDate: null, endDate: null, isPresent: false };
+    const contextHay = hay || `${role.title} ${role.company}`;
+    return {
+      ...role,
+      startDate: role.startDate ?? parsed.startDate,
+      endDate: role.endDate ?? parsed.endDate,
+      isPresent: role.isPresent || parsed.isPresent,
+      isInternship: role.isInternship ?? isInternshipRole(contextHay),
+    };
+  });
+}
+
+function roleEndMs(role: ParsedExperienceRole): number {
+  if (role.endDate) return role.endDate.getTime();
+  if (role.isPresent) return EXPERIENCE_AS_OF.getTime();
+  if (role.startDate) return role.startDate.getTime();
+  return 0;
 }
 
 function mergeContinuationLines(lines: string[]): string[] {
@@ -1221,15 +1426,18 @@ export function parseExperienceRoles(text: string): ParsedExperienceRole[] {
     i = j > i ? j : i + 1;
   }
 
-  return enrichPresentFlags(text, [...leading, ...sectorRoles, ...roles]);
+  return enrichRolesWithDates(text, enrichPresentFlags(text, [...leading, ...sectorRoles, ...roles]));
 }
 
 function isValidExperienceRole(role: ParsedExperienceRole): boolean {
   if (!role.title || role.title.length > 95) return false;
+  if (INVALID_ROLE_TITLE.test(role.title)) return false;
+  if (isAcademicOrInvalidRoleTitle(role.title)) return false;
   if (BULLET_VERB_LINE.test(role.title) && role.title.length > 35) return false;
   if (/^(achieve|extract|prepare|drive|mentor|responsible|effective|providing|customer satisfaction|➢)/i.test(role.title)) {
     return false;
   }
+  if (/\d+%/.test(role.title) && role.title.split(/\s+/).length > 5) return false;
   if (isSectionHeading(role.title)) return false;
   if (/\.\s+[A-Z]/.test(role.title) && role.title.split(/\s+/).length > 10) return false;
   if (/\b(driving|overseeing|dashboards?|campaigns?|portfolios?,)\b/i.test(role.title) && role.title.split(/\s+/).length > 6) {
@@ -1296,6 +1504,8 @@ function scoreExperienceRole(role: ParsedExperienceRole): number {
   if (TITLE_RE.test(role.title) && role.title.length <= 70) score += 25;
   if (role.title.length > 80) score -= 40;
   if (BULLET_VERB_LINE.test(role.title)) score -= 60;
+  if (INVALID_ROLE_TITLE.test(role.title)) score -= 120;
+  if (/^to:\s*/i.test(role.title)) score -= 150;
   if (/^(achieve|extract|effective|completed|customer satisfaction|service customer|identify new sales)/i.test(role.title)) score -= 50;
   if (/^(complaint resolution|banking call center operations|customer service &)/i.test(role.title)) score -= 30;
   if (/certified public accountant|training course|diploma/i.test(role.title) && !/^head of finance/i.test(role.title)) score -= 80;
@@ -1305,12 +1515,25 @@ function scoreExperienceRole(role: ParsedExperienceRole): number {
 }
 
 function mostRecentExperienceRole(text: string): ParsedExperienceRole | null {
-  const presentWindow = roleFromPresentWindow(text);
-  const headerRole = roleFromHeader(text);
-  const roles = parseExperienceRoles(text).filter(isValidExperienceRole);
-  const candidates = [presentWindow, headerRole, ...roles].filter(Boolean) as ParsedExperienceRole[];
+  const normalized = normalizeCvText(text);
+  const parsed = enrichRolesWithDates(
+    normalized,
+    parseExperienceRoles(normalized).filter(isValidExperienceRole).filter((r) => !r.isInternship),
+  );
+
+  const extras = [roleFromPresentWindow(normalized), roleFromHeader(normalized)]
+    .filter(Boolean)
+    .map((r) => enrichRolesWithDates(normalized, [r as ParsedExperienceRole])[0])
+    .filter((r) => isValidExperienceRole(r) && !r.isInternship && !isAcademicOrInvalidRoleTitle(r.title));
+
+  const candidates = [...parsed, ...extras];
   if (candidates.length) {
-    candidates.sort((a, b) => scoreExperienceRole(b) - scoreExperienceRole(a));
+    candidates.sort((a, b) => {
+      const endDiff = roleEndMs(b) - roleEndMs(a);
+      if (endDiff !== 0) return endDiff;
+      if (a.isPresent !== b.isPresent) return a.isPresent ? 1 : -1;
+      return scoreExperienceRole(b) - scoreExperienceRole(a);
+    });
     return candidates[0];
   }
 
@@ -1659,11 +1882,24 @@ function isJunkTrainingLine(cleaned: string): boolean {
   if (/^(problem solver|self-?\s*motivated|capable of working|good communication|presentation skills|sales skills|negotiator|professional)\b/i.test(cleaned)) {
     return true;
   }
+  if (JOB_ACHIEVEMENT_LINE.test(cleaned) && !KNOWN_CREDENTIAL.test(cleaned) && !CERT_VERB.test(cleaned)) {
+    return true;
+  }
+  if (/\bdelivered tailored\b/i.test(cleaned)) return true;
+  if (/\btraining for employment\b/i.test(cleaned)) return true;
+  if (/^licenses?\s*(?:&|and)\s*certifications?\b/i.test(cleaned)) return true;
+  if (/\bstudy only\b/i.test(cleaned)) return true;
+  if (/\bcx\)\s*for\b/i.test(cleaned)) return true;
+  if (/\bfalsification and\b/i.test(cleaned)) return true;
+  if (/microsoft office\s*\([^)]*$/i.test(cleaned)) return true;
   return false;
 }
 
-function isProfessionalCertItem(cleaned: string, fromSection = false): boolean {
+function isProfessionalCertItem(cleaned: string, fromSection = false, eduWindow?: EducationWindow): boolean {
   if (INTERNSHIP_TRAINING.test(cleaned)) return false;
+  if (/\btraining for employment\b|\btfe\b/i.test(cleaned) && !KNOWN_CREDENTIAL.test(cleaned)) return false;
+  if (/\bstudy only\b/i.test(cleaned)) return false;
+  if (eduWindow && isCollegeEraCourse(cleaned, eduWindow)) return false;
   if (/payment certificate|interim payment|completion certificate|experience certificate/i.test(cleaned)) return false;
   if (/\bmba\b/i.test(cleaned) && !/\b(certified|certificate|certification)\b/i.test(cleaned)) return false;
   if (ACADEMIC_TRAINING.test(cleaned) && !CERT_VERB.test(cleaned) && !KNOWN_CREDENTIAL.test(cleaned) && !/\b(completed|advanced|professional)\b/i.test(cleaned)) {
@@ -1675,6 +1911,11 @@ function isProfessionalCertItem(cleaned: string, fromSection = false): boolean {
   if (/\b(english|arabic|french|german|ielts|toefl)\b/i.test(cleaned) && !CERT_VERB.test(cleaned) && !KNOWN_CREDENTIAL.test(cleaned) && !/\b(course|training|certificate)\b/i.test(cleaned)) {
     return false;
   }
+  if (/\benglish course\b/i.test(cleaned) && /\b(auc|american university)\b/i.test(cleaned) && !CERT_VERB.test(cleaned)) {
+    return false;
+  }
+  if (/\badvanced excel\b/i.test(cleaned) && /\b(cairo university|faculty)\b/i.test(cleaned)) return false;
+  if (/\bstrategies seminar\b|\blevels physical training\b/i.test(cleaned)) return false;
   if (KNOWN_CREDENTIAL.test(cleaned)) return true;
   if (CERT_VERB.test(cleaned)) return true;
   if (/\b(training course|professional training|customer service training|in-house course|in house course|workshop|seminar|training program)\b/i.test(cleaned)) {
@@ -1698,7 +1939,10 @@ function isProfessionalCertItem(cleaned: string, fromSection = false): boolean {
   if (/\bdiploma\b/i.test(cleaned) && /\b(google|yat|professional financial|electronic accounting|digital marketing|harvard|soft skills|communication skills)\b/i.test(cleaned)) {
     return true;
   }
-  if (/\bfundamental of\b/i.test(cleaned)) return true;
+  if (/\bfundamental of\b/i.test(cleaned)) {
+    if (COLLEGE_COURSE.test(cleaned) || /\bfaculty\b/i.test(cleaned)) return false;
+    return PROFESSIONAL_ISSUER.test(cleaned) || KNOWN_CREDENTIAL.test(cleaned);
+  }
   if (/^(retail credit risk|python programming|intermediate excel|operational risk management|negotiation|i-score)/i.test(cleaned)) {
     return true;
   }
@@ -1710,7 +1954,7 @@ function isProfessionalCertItem(cleaned: string, fromSection = false): boolean {
   return false;
 }
 
-function formatTrainingItem(item: string, recentEmployer?: string, fromSection = false): string | null {
+function formatTrainingItem(item: string, recentEmployer?: string, fromSection = false, eduWindow?: EducationWindow): string | null {
   let cleaned = item
     .replace(/[–—]/g, "-")
     .replace(/[\uF020]/g, "")
@@ -1734,11 +1978,15 @@ function formatTrainingItem(item: string, recentEmployer?: string, fromSection =
   if (
     /^microsoft (powerpoint|excel|word|access|office|ms office)\b/i.test(cleaned) &&
     !CERT_VERB.test(cleaned) &&
-    !PROFESSIONAL_ISSUER.test(cleaned)
+    !PROFESSIONAL_ISSUER.test(cleaned) &&
+    !KNOWN_CREDENTIAL.test(cleaned)
   ) {
     return null;
   }
-  if (!isProfessionalCertItem(cleaned, fromSection)) return null;
+  if (/\bmicrosoft office\b/i.test(cleaned) && !/\b(certified|certification|certificate|icdl)\b/i.test(cleaned)) {
+    return null;
+  }
+  if (!isProfessionalCertItem(cleaned, fromSection, eduWindow)) return null;
 
   const year = cleaned.match(/\b(20\d{2}|19\d{2})\b/)?.[1];
   const org = EMPLOYERS.find((name) => new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(cleaned));
@@ -1751,7 +1999,7 @@ function formatTrainingItem(item: string, recentEmployer?: string, fromSection =
 }
 
 const TRAINING_HEADING_RE =
-  /(?:^|\n)[\s•\-–—*]*((?:certificates?|certifications?|courses?(?:\s*(?:&|and)\s*(?:training|certificates?|certifications?))?|certifications?\s*(?:&|and)\s*courses?|training(?:\s+programs?|\s+courses?)|professional development|licenses?(?:\s*&\s*certifications?))\s*:?)\s*(?=\n|$)/gi;
+  /(?:^|\n)[\s•\-–—*]*((?:certificates?|certifications?|courses?(?:\s*(?:&|and)\s*(?:training|certificates?|certifications?))?|certifications?\s*(?:&|and)\s*courses?|courses?\s*&\s*certifications?|training(?:\s+programs?|\s+courses?)?|professional development|licenses?(?:\s*&\s*certifications?)|licenses?\s*&\s*certifications?)\s*:?)\s*(?=\n|$)/gi;
 
 const TRAINING_STOP_RE =
   /\n[\s•\-–—*]*((?:projects?|technical skills|key skills|computer skills|personal skills|core competencies|experience|education|languages?|soft skills|work experience|professional experience|extracurricular|personal information|summary of qualification|other qualification|skills))\b/i;
@@ -1759,13 +2007,17 @@ const TRAINING_STOP_RE =
 function standaloneCredentials(text: string): string[] {
   const found: string[] = [];
   const patterns = [
-    /\b((?:ICDL|CPA|CFA|FRM|PMP|CISM|CISA|CCNA|CSDG|CMA|ACCA|CIA|ISTQB|CISI|ISO\s*27001|GRCP|GRCA|CC)(?:\s*(?:certified|certificate|certification|lead implementer))?)\b/gi,
+    /\b((?:ICDL|CPA|CFA|FRM|PMP|CISM|CISA|CCNA|CSDG|CMA|ACCA|CIA|ISTQB|CISI|ISO\s*27001|GRCP|GRCA|COPC)(?:\s*(?:certified|certificate|certification|lead implementer))?)\b/gi,
     /\b(Certified (?:Public Accountant|Information Security Manager|Ethical Hacker|Scrum Master|Data Scientist)(?:\s*\([^)]+\))?)/gi,
     /\b((?:Anti-?Money Laundering|AML)\s+(?:Certificate|Certification|Course)(?:\s*[-–]\s*[^.\n]{6,60})?)/gi,
     /\b(IFRS(?:\s+(?:Certificate|Certification|Diploma))?)\b/gi,
     /\b(Six Sigma(?:\s+Yellow|\s+Green|\s+Black)?\s+Belt)\b/gi,
     /\b((?:Customer Service|Credit|AML|KYC|Trade Finance|Treasury|Risk|Compliance)\s+(?:Training\s+)?Course)\b/gi,
     /\b(CSDG(?:\s+certified)?)\b/gi,
+    /\b((?:Professional Financial Accountant|Electronic Accounting|Digital Marketing)\s+Diploma(?:\s*[-–—]\s*[^.\n]{3,40})?)\b/gi,
+    /\b(PFAD|EAD)\b(?:\s*:\s*[^.\n]{8,80})?/gi,
+    /\b(Google\s+Digital Marketing\s+Diploma)\b/gi,
+    /\b(Soft Skills Diploma|Communication Skills Course)\b/gi,
   ];
   for (const re of patterns) {
     for (const match of text.matchAll(re)) {
@@ -1775,9 +2027,31 @@ function standaloneCredentials(text: string): string[] {
   return found;
 }
 
+function dedupeTrainingItems(items: string[]): string[] {
+  const out: string[] = [];
+  for (const item of items) {
+    const norm = item.toLowerCase().replace(/\s+/g, " ").trim();
+    const cred =
+      norm.match(/\b(icdl|cpa|cma|cfa|frm|pmp|acca|cia|istqb|csdg|pfad|ead|aml|kyc|ifrs)\b/i)?.[1]?.toLowerCase() ??
+      norm.replace(/:\s*.+$/, "").trim().slice(0, 32);
+    const duplicate = out.some((existing) => {
+      const eNorm = existing.toLowerCase().replace(/\s+/g, " ").trim();
+      if (eNorm === norm) return true;
+      if (cred.length >= 3 && eNorm.includes(cred) && norm.includes(cred)) return true;
+      return false;
+    });
+    if (!duplicate) out.push(item);
+  }
+  return out;
+}
+
 export function extractTraining(text: string, certifications: string[] = [], recentEmployer?: string): string {
   const normalized = normalizeCvText(text);
-  const chunks: { item: string; fromSection: boolean }[] = certifications.map((item) => ({ item, fromSection: true }));
+  const eduWindow = extractEducationWindow(normalized);
+  const chunks: { item: string; fromSection: boolean }[] = certifications
+    .map((item) => item.replace(/\s+/g, " ").trim())
+    .filter((item) => item.length > 3 && !isJunkTrainingLine(item) && !JOB_ACHIEVEMENT_LINE.test(item))
+    .map((item) => ({ item, fromSection: true }));
   const matches = [...normalized.matchAll(TRAINING_HEADING_RE)];
   const starts = matches.map((m) => m.index ?? 0);
 
@@ -1831,38 +2105,23 @@ export function extractTraining(text: string, certifications: string[] = [], rec
     /\n(?:personal skills|computer skills|education|experience|languages|skills|references|hobbies)\b/i,
   );
   if (qualificationSection) {
-    for (const match of qualificationSection.matchAll(/\b(Fundamental of [^.;\n]{4,80})/gi)) {
-      chunks.push({ item: match[1].trim(), fromSection: true });
-    }
     for (const line of qualificationSection.split(/\n|•||;/)) {
       const cleaned = line.replace(/^[-–—\s]+/, "").trim();
-      if (cleaned.length >= 8 && cleaned.length <= 120) {
+      if (cleaned.length >= 8 && cleaned.length <= 120 && !isCollegeEraCourse(cleaned, eduWindow)) {
         chunks.push({ item: cleaned, fromSection: true });
       }
     }
   }
 
-  const msOffice = normalized.match(/\bMicrosoft Office\s*\(([^)]+)\)/i);
-  if (msOffice && /certified|word|excel/i.test(msOffice[0])) {
-    chunks.push({ item: `Microsoft Office (Certified in ${msOffice[1].replace(/\s+/g, " ").trim()})`, fromSection: true });
-  }
-
-  const cleaned = unique(
-    chunks
-      .map(({ item, fromSection }) => formatTrainingItem(item, recentEmployer, fromSection))
-      .filter((s): s is string => Boolean(s)),
+  const cleaned = dedupeTrainingItems(
+    unique(
+      chunks
+        .map(({ item, fromSection }) => formatTrainingItem(item, recentEmployer, fromSection, eduWindow))
+        .filter((s): s is string => Boolean(s)),
+    ),
   ).slice(0, 40);
   if (!cleaned.length) return "N/A";
   return cleaned.join("; ");
-}
-
-export function splitTrainingItems(training: string): string[] {
-  if (!training || /^n\/a$/i.test(training.trim())) return [];
-  return training
-    .replace(/\.$/, "")
-    .split(/\s*;\s*|\n|•|/)
-    .map((s) => s.replace(/\s+/g, " ").trim())
-    .filter((s) => s.length > 2 && !/^n\/a$/i.test(s));
 }
 
 export function buildExtraction(input: {
@@ -1873,15 +2132,16 @@ export function buildExtraction(input: {
   yearsExperience?: number;
   certifications?: string[];
   rawText?: string;
-  fileName?: string;
 }): ExtractionRow {
   const text = normalizeCvText(input.rawText || `${input.name} ${input.currentTitle ?? ""} ${input.currentEmployer ?? ""}`);
   const position = extractPosition(text, input.currentTitle);
   const employer = extractEmployer(text, input.currentEmployer);
   const years = extractYearsOfExperience(text, input.yearsExperience ?? 0);
+  const cleaned = cleanPersonName(input.name);
+  const emailMatch = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
   const name = pickBestPersonName(
-    [cleanPersonName(input.name), nameFromFileName(input.fileName), input.name],
-    ["stored", "filename", "fallback"],
+    [isLikelyPersonName(cleaned) ? cleaned : null, nameFromEmailLocal(emailMatch), cleaned, input.name],
+    ["stored", "email", "stored", "fallback"],
   );
   return {
     name,

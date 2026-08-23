@@ -51,7 +51,7 @@ export function progressStepLabel(state: UploadProgressState): string {
       }
       return "Uploading file…";
     case "extracting":
-      return "Extracting text & parsing fields…";
+      return "Extracting, AI review & applying fixes…";
     case "finalizing":
       return "Building bank-wide strategy…";
     case "done":
@@ -67,9 +67,13 @@ type UploadApiResult = {
   skipped?: number;
   employees?: Employee[];
   audit?: SourceAuditEntry[];
+  reviews?: Array<{ fileName: string; aiReview: import("./extraction-shared").ExtractionAiReview }>;
   extractions?: Array<{
     fileName?: string;
     employeeId?: string;
+    aiReview?: import("./extraction-shared").ExtractionAiReview;
+    aiReviewed?: boolean;
+    fixesApplied?: number;
     name: string;
     employer: string;
     department: string;

@@ -1,9 +1,16 @@
-import type { ExtractionRow } from "./extraction";
+import type { ExtractionAiReview, ExtractionRow } from "./extraction-shared";
+import { cleanPersonName } from "./person-name";
 import type { SourceAuditEntry } from "./types";
 
 const CACHE_KEY = "nexus-extraction-cache";
 
-export type CachedExtraction = ExtractionRow & { fileName?: string; employeeId?: string };
+export type CachedExtraction = ExtractionRow & {
+  fileName?: string;
+  employeeId?: string;
+  aiReview?: ExtractionAiReview;
+  aiReviewed?: boolean;
+  fixesApplied?: number;
+};
 
 type CachePayload = {
   updatedAt: string;
@@ -29,7 +36,10 @@ function writeCache(payload: CachePayload) {
 }
 
 function rowKey(row: CachedExtraction) {
-  return (row.fileName || row.name || "").trim().toLowerCase();
+  const name = cleanPersonName(row.name || "").toLowerCase();
+  if (name && name !== "unknown candidate") return `name:${name}`;
+  if (row.employeeId) return `id:${row.employeeId}`;
+  return `file:${(row.fileName || "").trim().toLowerCase()}`;
 }
 
 export function mergeExtractionsIntoCache(

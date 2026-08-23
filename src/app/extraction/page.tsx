@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { downloadExtractionExcel, fetchExtraction, ensureSeeded } from "@/lib/client";
 import { readExtractionCache, clearExtractionCache } from "@/lib/extraction-cache";
-import type { ExtractionRow } from "@/lib/extraction";
-import { EXTRACTION_BATCH_SIZE, EXTRACTION_DISPLAY_HEADERS, splitTrainingItems } from "@/lib/extraction";
+import { aiReviewStatusLabel, type ExtractionRowWithReview } from "@/lib/extraction-shared";
+import { EXTRACTION_BATCH_SIZE, EXTRACTION_DISPLAY_HEADERS, EXTRACTION_REFERENCE_LABEL, splitTrainingItems } from "@/lib/extraction-shared";
 import type { SourceAuditEntry } from "@/lib/types";
 import { PageHeader } from "@/components/ui";
 
@@ -15,7 +15,7 @@ type Response = {
   batchSize?: number;
   total: number;
   uniqueCount?: number;
-  rows: ExtractionRow[];
+  rows: ExtractionRowWithReview[];
   audit?: SourceAuditEntry[];
   skipped?: SkippedFile[];
   persistence?: "blob" | "file" | "memory";
@@ -45,6 +45,26 @@ function auditLabel(entry: SourceAuditEntry): string {
   if (entry.status === "unique") return "Unique";
   if (entry.status === "duplicate") return `Duplicate of ${entry.duplicateOf || entry.candidateName || "Unknown"}`;
   return `Skipped — ${entry.reason || "Technical error"}`;
+}
+
+function AiReviewCell({ row }: { row: ExtractionRowWithReview }) {
+  const review = row.aiReview;
+  if (!review?.llmReviewed) {
+    return <span className="text-[12px] text-muted">{aiReviewStatusLabel(review)}</span>;
+  }
+  if (!review.fixesApplied) {
+    return <span className="text-[12px] text-gold">OK</span>;
+  }
+  return (
+    <ul className="space-y-1">
+      {review.fixes.map((fix, index) => (
+        <li key={`${fix.field}-${index}`} className="text-[12px] leading-snug">
+          <span className="font-medium text-gold">{fix.field}</span>
+          <span className="text-muted"> {fix.from} → {fix.to}</span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 export default function ExtractionPage() {
@@ -100,7 +120,7 @@ export default function ExtractionPage() {
             ? "Showing extraction data saved in your browser (Vercel server storage is not configured). Add BLOB_READ_WRITE_TOKEN on Vercel for shared persistence."
             : data?.persistence === "memory"
               ? "Server has no persistent storage — upload CVs again or configure Vercel Blob (BLOB_READ_WRITE_TOKEN)."
-              : "Talent-analyst extract as of 9 July 2026. Years of experience sum full-time roles only. Training lists professional certifications. Unique profiles are shown 15 at a time."
+              : `Specialized Recruitment & Talent Analyst extract as of ${EXTRACTION_REFERENCE_LABEL}. AI review enforces full-time years (no internships), bank/employer mapping, department categories, and certifications-only training. Unique profiles shown ${EXTRACTION_BATCH_SIZE} at a time.`
         }
         actions={
           <button
@@ -182,6 +202,7 @@ export default function ExtractionPage() {
             <col className="w-[130px]" />
             <col className="w-[190px]" />
             <col className="w-[110px]" />
+            <col className="w-[200px]" />
             <col />
           </colgroup>
           <thead className="sticky top-0 z-10 bg-surface-2 text-[11px] uppercase tracking-[0.08em] text-muted">
@@ -195,6 +216,7 @@ export default function ExtractionPage() {
                   {header.label}
                 </th>
               ))}
+              <th className="whitespace-nowrap px-4 py-3 font-normal">AI review</th>
             </tr>
           </thead>
           <tbody>
@@ -209,11 +231,14 @@ export default function ExtractionPage() {
                   <td className="min-w-[380px] max-w-[560px] px-4 py-3">
                     <TrainingCell value={row.training} />
                   </td>
+                  <td className="min-w-[180px] px-4 py-3">
+                    <AiReviewCell row={row} />
+                  </td>
                 </tr>
               ))
             ) : (
               <tr>
-                <td colSpan={6} className="px-4 py-12 text-center text-sm text-muted">
+                <td colSpan={7} className="px-4 py-12 text-center text-sm text-muted">
                   No extracted rows yet. Upload CVs to populate this sheet.
                 </td>
               </tr>
