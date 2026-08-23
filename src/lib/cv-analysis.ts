@@ -210,11 +210,7 @@ export function extractionRowFromEmployee(emp: Employee): ExtractionRow {
     return { ...extraction, name };
   }
 
-  const resolvedName = emp.extraction?.name || emp.name;
-  if (emp.extraction) {
-    return { ...emp.extraction, name: resolvedName };
-  }
-
+  const resolvedName = emp.name;
   const rebuilt = buildExtraction({
     name: resolvedName,
     currentTitle: emp.currentTitle,
