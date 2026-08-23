@@ -24,20 +24,24 @@ import type { Employee, SourceAuditEntry, UploadJob } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
+export const dynamic = "force-dynamic";
 
 loadEnvLocal();
 
 export async function GET() {
   const limits = uploadLimits();
-  return NextResponse.json({
-    batchSize: limits.maxBatch,
-    maxBatch: limits.maxBatch,
-    maxPayloadBytes: limits.maxPayloadBytes,
-    maxFileBytes: limits.maxSingleFileBytes,
-    serverless: limits.serverless,
-    persistence: persistenceMode(),
-    aiReview: getAiReviewStatus(),
-  });
+  return NextResponse.json(
+    {
+      batchSize: limits.maxBatch,
+      maxBatch: limits.maxBatch,
+      maxPayloadBytes: limits.maxPayloadBytes,
+      maxFileBytes: limits.maxSingleFileBytes,
+      serverless: limits.serverless,
+      persistence: persistenceMode(),
+      aiReview: getAiReviewStatus(),
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
 }
 
 export async function POST(request: Request) {

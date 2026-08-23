@@ -1,4 +1,5 @@
 import type { ExtractionAiReview, ExtractionRow } from "./extraction-shared";
+import { isOpenRouterConfigured, openRouterApiKey } from "./openrouter-env";
 import { EXTRACTION_DEPARTMENTS, EXTRACTION_REFERENCE_DATE, EXTRACTION_REFERENCE_LABEL } from "./extraction-shared";
 import { isLikelyPersonName } from "./person-name";
 
@@ -90,7 +91,7 @@ function openRouterSiteUrl(): string {
 function reviewConfig() {
   const onVercel = Boolean(process.env.VERCEL);
   return {
-    apiKey: process.env.OPENROUTER_API_KEY ?? "",
+    apiKey: openRouterApiKey(),
     model: process.env.OPENROUTER_MODEL ?? process.env.PUTER_MODEL ?? DEFAULT_MODEL,
     fallbacks: (process.env.OPENROUTER_MODEL_FALLBACKS ?? "")
       .split(",")
@@ -379,8 +380,7 @@ export function isRetryableReviewResult(result: ExtractionReviewResult): boolean
 
 /** True when OpenRouter AI review is configured. */
 export function isAiReviewEnabled(): boolean {
-  if (process.env.OPENROUTER_ENABLED === "false" || process.env.PUTER_ENABLED === "false") return false;
-  return Boolean(process.env.OPENROUTER_API_KEY);
+  return isOpenRouterConfigured();
 }
 
 export type AiReviewStatus = {
@@ -404,7 +404,7 @@ export function getAiReviewStatus(): AiReviewStatus {
       reason: "AI review disabled (OPENROUTER_ENABLED=false)",
     };
   }
-  if (!process.env.OPENROUTER_API_KEY) {
+  if (!openRouterApiKey()) {
     return {
       enabled: false,
       provider: "openrouter",
