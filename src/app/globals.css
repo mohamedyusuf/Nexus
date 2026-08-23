@@ -80,6 +80,111 @@ a {
   background: linear-gradient(90deg, transparent, var(--gold), transparent);
 }
 
+.login-page {
+  --login-bg: #070b12;
+  --login-bg-soft: #0c121c;
+  --login-surface: #111827;
+  --login-surface-2: #151f2e;
+  --login-line: #243044;
+  --login-line-soft: #1a2433;
+  --login-ink: #edf1f7;
+  --login-muted: #8b97ab;
+  --login-gold: #c4a035;
+  --login-gold-dim: #8a7020;
+  background: var(--login-bg);
+  color: var(--login-ink);
+}
+
+.login-page .login-bg-gradient {
+  background:
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(196, 160, 53, 0.07), transparent 55%),
+    radial-gradient(ellipse 60% 40% at 100% 100%, rgba(45, 74, 120, 0.08), transparent 50%),
+    linear-gradient(180deg, #070b12 0%, #0a1018 100%);
+}
+
+.login-page .login-panel-left {
+  background: linear-gradient(180deg, rgba(12, 18, 28, 0.98) 0%, rgba(9, 14, 22, 1) 100%);
+  border-color: var(--login-line-soft);
+}
+
+.login-page .login-icon-box {
+  background: var(--login-surface);
+  border-color: rgba(196, 160, 53, 0.28);
+  color: var(--login-gold);
+  box-shadow: none;
+}
+
+.login-page .login-feature-icon {
+  border-color: rgba(196, 160, 53, 0.2);
+  background: rgba(196, 160, 53, 0.06);
+  color: var(--login-gold);
+}
+
+.login-page .login-gold-rule {
+  height: 1px;
+  background: linear-gradient(90deg, var(--login-gold), rgba(196, 160, 53, 0.15));
+}
+
+.login-page .login-card-wrap {
+  border: 1px solid var(--login-line);
+  background: var(--login-surface);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+}
+
+.login-page .login-card-accent {
+  height: 2px;
+  background: linear-gradient(90deg, var(--login-gold-dim), var(--login-gold), var(--login-gold-dim));
+}
+
+.login-page .login-card-header {
+  border-color: var(--login-line-soft);
+  background: linear-gradient(180deg, var(--login-surface-2) 0%, var(--login-surface) 100%);
+}
+
+.login-page .login-card-footer {
+  border-color: var(--login-line-soft);
+  background: rgba(9, 14, 22, 0.6);
+  color: var(--login-muted);
+}
+
+.login-input {
+  background: var(--login-bg-soft);
+  border: 1px solid var(--login-line);
+  color: var(--login-ink);
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.login-input:focus {
+  border-color: rgba(196, 160, 53, 0.45);
+  background: var(--login-bg-soft);
+  box-shadow: 0 0 0 2px rgba(196, 160, 53, 0.1);
+}
+
+.login-submit {
+  background: var(--login-gold);
+  box-shadow: none;
+  transition: background 0.18s ease, opacity 0.18s ease;
+}
+
+.login-submit:hover:not(:disabled) {
+  background: #d4ad3d;
+  transform: none;
+  filter: none;
+  box-shadow: none;
+}
+
+.login-submit:active:not(:disabled) {
+  background: #b8942f;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-submit:hover:not(:disabled) {
+    transform: none;
+  }
+}
+
 @media print {
   nav,
   aside,

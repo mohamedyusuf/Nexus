@@ -32,7 +32,7 @@ export default function ReportsPage() {
       />
 
       <article className="panel p-8">
-        <div className="text-[11px] uppercase tracking-[0.22em] text-gold">NEXUS TNA · Confidential</div>
+        <div className="text-[11px] uppercase tracking-[0.22em] text-gold">NEXUS TNA</div>
         <h2 className="mt-3 font-serif text-[34px] leading-tight">Bank-Wide Training Needs & Development Analysis</h2>
         <p className="mt-4 max-w-3xl text-[15px] leading-relaxed text-muted">{strategy.executiveSummary}</p>
 

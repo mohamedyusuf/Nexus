@@ -124,10 +124,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <LogOut size={15} />
             Sign out
           </button>
-          <div className="mt-3 px-3 text-[11px] text-muted">
-            Meridian Commercial Bank
-            <div className="mt-1 text-gold/80">Confidential · HR & L&D</div>
-          </div>
         </div>
       </aside>
       <main className="ml-[248px] min-h-screen">
