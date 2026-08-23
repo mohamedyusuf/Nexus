@@ -70,7 +70,9 @@ export function aiReviewStatusLabel(review?: ExtractionAiReview | null): string 
     return "AI provider quota exhausted — check OpenRouter credits";
   }
   if (/invalid.*key|unauthorized|authentication|missing openrouter|401/i.test(reason)) {
-    return "OpenRouter API key invalid — set OPENROUTER_API_KEY in .env.local";
+    return /vercel/i.test(reason)
+      ? "OpenRouter API key missing on Vercel — add OPENROUTER_API_KEY in project Environment Variables"
+      : "OpenRouter API key invalid — set OPENROUTER_API_KEY in .env.local";
   }
   if (/failed after retries|temporarily unavailable|rate[- ]?limit|timeout/i.test(reason)) {
     return "AI review temporarily unavailable — retry upload";

@@ -80,7 +80,15 @@ const DEFAULT_MODEL_FALLBACKS = [
   "google/gemma-4-26b-a4b-it:free",
 ];
 
+function openRouterSiteUrl(): string {
+  if (process.env.OPENROUTER_SITE_URL) return process.env.OPENROUTER_SITE_URL;
+  if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`;
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+  return "http://localhost:3000";
+}
+
 function reviewConfig() {
+  const onVercel = Boolean(process.env.VERCEL);
   return {
     apiKey: process.env.OPENROUTER_API_KEY ?? "",
     model: process.env.OPENROUTER_MODEL ?? process.env.PUTER_MODEL ?? DEFAULT_MODEL,
@@ -88,14 +96,27 @@ function reviewConfig() {
       .split(",")
       .map((m) => m.trim())
       .filter(Boolean),
-    reasoning: process.env.OPENROUTER_REASONING !== "false",
-    maxRetries: Math.max(1, Number(process.env.OPENROUTER_MAX_RETRIES ?? process.env.PUTER_MAX_RETRIES ?? "3")),
-    baseDelayMs: Math.max(500, Number(process.env.OPENROUTER_RETRY_DELAY_MS ?? process.env.PUTER_RETRY_DELAY_MS ?? "2000")),
-    maxDelayMs: Math.max(2000, Number(process.env.OPENROUTER_RETRY_MAX_DELAY_MS ?? process.env.PUTER_RETRY_MAX_DELAY_MS ?? "20000")),
-    maxPasses: Math.max(1, Number(process.env.OPENROUTER_ACCURACY_PASSES ?? process.env.PUTER_ACCURACY_PASSES ?? "2")),
-    passDelayMs: Math.max(0, Number(process.env.OPENROUTER_REVIEW_PASS_DELAY_MS ?? process.env.PUTER_REVIEW_PASS_DELAY_MS ?? "800")),
-    siteUrl: process.env.OPENROUTER_SITE_URL ?? "http://localhost:3000",
+    reasoning: process.env.OPENROUTER_REASONING !== "false" && !onVercel,
+    maxRetries: Math.max(
+      1,
+      Number(process.env.OPENROUTER_MAX_RETRIES ?? process.env.PUTER_MAX_RETRIES ?? (onVercel ? "2" : "3")),
+    ),
+    baseDelayMs: Math.max(
+      500,
+      Number(process.env.OPENROUTER_RETRY_DELAY_MS ?? process.env.PUTER_RETRY_DELAY_MS ?? (onVercel ? "1000" : "2000")),
+    ),
+    maxDelayMs: Math.max(
+      2000,
+      Number(process.env.OPENROUTER_RETRY_MAX_DELAY_MS ?? process.env.PUTER_RETRY_MAX_DELAY_MS ?? "20000"),
+    ),
+    maxPasses: Math.max(
+      1,
+      Number(process.env.OPENROUTER_ACCURACY_PASSES ?? process.env.PUTER_ACCURACY_PASSES ?? (onVercel ? "1" : "2")),
+    ),
+    passDelayMs: Math.max(0, Number(process.env.OPENROUTER_REVIEW_PASS_DELAY_MS ?? process.env.PUTER_REVIEW_PASS_DELAY_MS ?? "0")),
+    siteUrl: openRouterSiteUrl(),
     appName: process.env.OPENROUTER_APP_NAME ?? "NEXUS TNA",
+    fetchTimeoutMs: Math.max(5000, Number(process.env.OPENROUTER_FETCH_TIMEOUT_MS ?? (onVercel ? "45000" : "90000"))),
   };
 }
 
@@ -271,9 +292,12 @@ function extractOpenRouterText(response: unknown): string {
 }
 
 async function sendOpenRouterChat(model: string, userPrompt: string): Promise<string> {
-  const { apiKey, reasoning, siteUrl, appName } = reviewConfig();
+  const { apiKey, reasoning, siteUrl, appName, fetchTimeoutMs } = reviewConfig();
   if (!apiKey) {
-    throw new Error("Missing OPENROUTER_API_KEY — add it to .env.local");
+    const hint = process.env.VERCEL
+      ? "Missing OPENROUTER_API_KEY — add it in Vercel → Project → Settings → Environment Variables"
+      : "Missing OPENROUTER_API_KEY — add it to .env.local";
+    throw new Error(hint);
   }
 
   const body: Record<string, unknown> = {
@@ -297,6 +321,7 @@ async function sendOpenRouterChat(model: string, userPrompt: string): Promise<st
       "X-Title": appName,
     },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(fetchTimeoutMs),
   });
 
   const payload = (await response.json()) as unknown;
@@ -356,6 +381,41 @@ export function isRetryableReviewResult(result: ExtractionReviewResult): boolean
 export function isAiReviewEnabled(): boolean {
   if (process.env.OPENROUTER_ENABLED === "false" || process.env.PUTER_ENABLED === "false") return false;
   return Boolean(process.env.OPENROUTER_API_KEY);
+}
+
+export type AiReviewStatus = {
+  enabled: boolean;
+  provider: "openrouter";
+  model: string;
+  reason?: string;
+  vercel: boolean;
+};
+
+/** Diagnostic status for UI and API — explains why AI review is off. */
+export function getAiReviewStatus(): AiReviewStatus {
+  const { model } = reviewConfig();
+  const vercel = Boolean(process.env.VERCEL);
+  if (process.env.OPENROUTER_ENABLED === "false" || process.env.PUTER_ENABLED === "false") {
+    return {
+      enabled: false,
+      provider: "openrouter",
+      model,
+      vercel,
+      reason: "AI review disabled (OPENROUTER_ENABLED=false)",
+    };
+  }
+  if (!process.env.OPENROUTER_API_KEY) {
+    return {
+      enabled: false,
+      provider: "openrouter",
+      model,
+      vercel,
+      reason: vercel
+        ? "OPENROUTER_API_KEY is not set in Vercel Environment Variables"
+        : "OPENROUTER_API_KEY is not set — add it to .env.local",
+    };
+  }
+  return { enabled: true, provider: "openrouter", model, vercel };
 }
 
 /** @deprecated Use isAiReviewEnabled */
@@ -684,5 +744,18 @@ export function toExtractionAiReview(
     })),
     notes: review.notes,
     modelUsed: review.modelUsed,
+  };
+}
+
+/** Persist a failed review attempt so the UI shows the error instead of "Not reviewed". */
+export function failedExtractionAiReview(error: unknown): ExtractionAiReview {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    llmReviewed: false,
+    fixesApplied: 0,
+    reviewPasses: 0,
+    fixes: [],
+    issues: [{ field: "general", severity: "high", extracted: "", suggested: "", reason: message }],
+    notes: message,
   };
 }

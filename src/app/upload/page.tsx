@@ -39,6 +39,13 @@ type UploadConfig = {
   maxFileBytes?: number;
   serverless?: boolean;
   persistence?: "blob" | "file" | "memory";
+  aiReview?: {
+    enabled: boolean;
+    provider: string;
+    model: string;
+    reason?: string;
+    vercel: boolean;
+  };
 };
 
 function isCvFile(file: File) {
@@ -369,6 +376,26 @@ export default function UploadPage() {
             : "Select a folder or drop CV files. Each file is analysed, AI-reviewed via OpenRouter, and auto-corrected when configured — name, employer, department, position, years, and training."
         }
       />
+
+      {uploadConfig.aiReview && !uploadConfig.aiReview.enabled ? (
+        <div className="mt-6 border border-amber-500/40 bg-amber-500/10 px-5 py-4 text-sm text-amber-100">
+          <div className="font-medium text-amber-200">AI review is off</div>
+          <p className="mt-1 text-amber-100/90">
+            {uploadConfig.aiReview.reason ??
+              "Set OPENROUTER_API_KEY to enable OpenRouter extraction review on upload."}
+          </p>
+          {uploadConfig.aiReview.vercel ? (
+            <p className="mt-2 text-xs text-amber-100/70">
+              Vercel → your project → Settings → Environment Variables → add{" "}
+              <code className="text-amber-100">OPENROUTER_API_KEY</code>, then redeploy.
+            </p>
+          ) : null}
+        </div>
+      ) : uploadConfig.aiReview?.enabled ? (
+        <div className="mt-6 border border-line px-5 py-3 text-sm text-muted">
+          AI review enabled via OpenRouter ({uploadConfig.aiReview.model})
+        </div>
+      ) : null}
 
       <div
         className={`panel flex min-h-[280px] flex-col items-center justify-center border-dashed px-8 text-center ${

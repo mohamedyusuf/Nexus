@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { analyzeCvFromText, analysisWithExtraction, employeeFieldsFromAnalysis, preferValidSheetName } from "@/lib/cv-analysis";
 import { candidateKeys } from "@/lib/person-name";
 import { extractTextFromFile } from "@/lib/cv-file-extract";
-import { isAiReviewEnabled, reviewAndFixExtraction, toExtractionAiReview } from "@/lib/extraction-review";
+import { isAiReviewEnabled, getAiReviewStatus, reviewAndFixExtraction, toExtractionAiReview, failedExtractionAiReview } from "@/lib/extraction-review";
 import { loadEnvLocal } from "@/lib/load-env-local";
 import type { ExtractionAiReview } from "@/lib/extraction-shared";
 import {
@@ -36,6 +36,7 @@ export async function GET() {
     maxFileBytes: limits.maxSingleFileBytes,
     serverless: limits.serverless,
     persistence: persistenceMode(),
+    aiReview: getAiReviewStatus(),
   });
 }
 
@@ -128,7 +129,9 @@ export async function POST(request: Request) {
             analysis = analysisWithExtraction(analysis, reviewed.row, text, fileName);
           }
         } catch (error) {
-          console.warn(`[upload] AI review skipped for ${fileName}:`, error);
+          console.warn(`[upload] AI review failed for ${fileName}:`, error);
+          extractionReview = failedExtractionAiReview(error);
+          reviews.push({ fileName, aiReview: extractionReview });
         }
       }
 
