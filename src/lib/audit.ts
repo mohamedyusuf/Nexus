@@ -95,8 +95,18 @@ export function compileSourceAudit(
   return audit;
 }
 
-export function skippedFromAudit(audit: SourceAuditEntry[]): { fileName: string; reason: string }[] {
+export function skippedFromAudit(audit: SourceAuditEntry[]): {
+  fileName: string;
+  reason: string;
+  processingBatch?: number;
+  recommendedAction?: string;
+}[] {
   return audit
     .filter((entry) => entry.status === "skipped")
-    .map((entry) => ({ fileName: entry.fileName, reason: entry.reason || "Technical error" }));
+    .map((entry) => ({
+      fileName: entry.fileName,
+      reason: entry.reason || "Technical error",
+      processingBatch: entry.processingBatch,
+      recommendedAction: entry.notes || "Re-upload a readable PDF/DOCX or contact support",
+    }));
 }

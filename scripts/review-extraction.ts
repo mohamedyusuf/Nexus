@@ -1,5 +1,5 @@
 /**
- * OpenRouter QA review for CV extraction rows.
+ * Nexus v3 OpenRouter QA review for CV extraction rows.
  *
  * Usage:
  *   Set OPENROUTER_API_KEY in .env.local
@@ -7,6 +7,7 @@
  *   npm run review:extraction -- --folder 77 --limit 5
  *   npm run review:extraction -- --file "Amr alex.pdf"
  *   npm run review:extraction -- --retry-pass 2
+ *   npm run review:extraction -- --apply   # print before/after fixes
  */
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "fs";
 import path from "path";
@@ -15,7 +16,15 @@ import { tmpdir } from "os";
 import { unlinkSync, writeFileSync as writeTmp } from "fs";
 import { loadEnvLocal } from "../src/lib/load-env-local";
 import { analyzeCvFromText } from "../src/lib/cv-analysis";
-import { isAiReviewEnabled, reviewExtraction, isRetryableReviewResult, type ExtractionReviewResult } from "../src/lib/extraction-review";
+import {
+  applyReviewFixes,
+  isAiReviewEnabled,
+  reviewAndFixExtraction,
+  reviewExtraction,
+  isRetryableReviewResult,
+  type ExtractionReviewResult,
+} from "../src/lib/extraction-review";
+import { getExtractionRunDate } from "../src/lib/nexus-extraction-spec";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -32,6 +41,7 @@ const limitArg = Number(argValue("--limit") ?? "0");
 const fileArg = argValue("--file");
 const outArg = argValue("--output") ?? path.join(ROOT, "reports", "extraction-review.json");
 const retryPassArg = Number(argValue("--retry-pass") ?? process.env.OPENROUTER_RETRY_PASS ?? "1");
+const applyFixes = process.argv.includes("--apply");
 
 async function extractTextFromPath(filePath: string): Promise<string> {
   const buffer = readFileSync(filePath);
@@ -90,25 +100,13 @@ type ReviewJob = {
   extraction: ReturnType<typeof analyzeCvFromText>["extraction"];
 };
 
-async function reviewJob(job: ReviewJob): Promise<ExtractionReviewResult> {
-  return reviewExtraction({
-    fileName: job.fileName,
-    cvText: job.text,
-    row: job.extraction,
-  });
-}
-
 async function main() {
-  if (process.env.OPENROUTER_ENABLED === "false") {
-    console.error("OPENROUTER_ENABLED=false — set to true in .env.local to run reviews.");
+  if (!isAiReviewEnabled()) {
+    console.error("Missing OPENROUTER_API_KEY — add it to .env.local (or Vercel env vars).");
     process.exit(1);
   }
 
-  if (!process.env.OPENROUTER_API_KEY) {
-    console.error("Missing OPENROUTER_API_KEY — add it to .env.local");
-    process.exit(1);
-  }
-
+  const runDate = getExtractionRunDate();
   const files = listCvFiles(folderArg, fileArg);
   const slice = limitArg > 0 ? files.slice(0, limitArg) : files;
   if (!slice.length) {
@@ -117,11 +115,12 @@ async function main() {
   }
 
   console.log(
-    `OpenRouter extraction review — ${slice.length} file(s), model=${process.env.OPENROUTER_MODEL ?? "google/gemma-4-26b-a4b-it:free"}, retryPass=${retryPassArg}\n`,
+    `Nexus v3 extraction review — ${slice.length} file(s), runDate=${runDate.label}, model=${process.env.OPENROUTER_MODEL ?? "qwen/qwen-2.5-7b-instruct"}, retryPass=${retryPassArg}\n`,
   );
 
   const jobs: ReviewJob[] = [];
   const results = new Map<string, ExtractionReviewResult>();
+  const fixedRows = new Map<string, ReturnType<typeof applyReviewFixes>>();
   let failed = 0;
 
   for (const filePath of slice) {
@@ -145,11 +144,38 @@ async function main() {
     for (const job of pending) {
       process.stdout.write(`Reviewing ${job.fileName}... `);
       try {
-        const review = await reviewJob(job);
-        results.set(job.fileName, review);
-        const high = review.issues.filter((i) => i.severity === "high").length;
-        const tag = review.llmReviewed ? "LLM" : "local-only";
-        console.log(review.overallOk ? `OK (${tag})` : `${high} high / ${review.issues.length} issue(s) (${tag})`);
+        if (applyFixes) {
+          const bundle = await reviewAndFixExtraction({
+            fileName: job.fileName,
+            cvText: job.text,
+            row: job.extraction,
+          });
+          results.set(job.fileName, bundle.review);
+          fixedRows.set(job.fileName, { row: bundle.row, fixes: bundle.fixes });
+          const high = bundle.review.issues.filter((i) => i.severity === "high").length;
+          const tag = bundle.review.llmReviewed ? "LLM" : "local-only";
+          const status = bundle.review.validationStatus ?? "?";
+          console.log(
+            bundle.review.overallOk
+              ? `OK [${status}] (${tag}, ${bundle.fixes.length} fix(es))`
+              : `${high} high / ${bundle.review.issues.length} issue(s) [${status}] (${tag})`,
+          );
+        } else {
+          const review = await reviewExtraction({
+            fileName: job.fileName,
+            cvText: job.text,
+            row: job.extraction,
+          });
+          results.set(job.fileName, review);
+          const high = review.issues.filter((i) => i.severity === "high").length;
+          const tag = review.llmReviewed ? "LLM" : "local-only";
+          const status = review.validationStatus ?? "?";
+          console.log(
+            review.overallOk
+              ? `OK [${status}] (${tag})`
+              : `${high} high / ${review.issues.length} issue(s) [${status}] (${tag})`,
+          );
+        }
         await sleep(Number(process.env.OPENROUTER_REVIEW_DELAY_MS ?? "1500"));
       } catch (error) {
         failed += 1;
@@ -177,31 +203,54 @@ async function main() {
 
   mkdirSync(path.dirname(outArg), { recursive: true });
   const payload = {
+    specVersion: "nexus-v3",
     reviewedAt: new Date().toISOString(),
+    runDate: runDate.iso,
     provider: "openrouter",
-    model: process.env.OPENROUTER_MODEL ?? "google/gemma-4-26b-a4b-it:free",
+    model: process.env.OPENROUTER_MODEL ?? "qwen/qwen-2.5-7b-instruct",
     folder: folderArg,
     total: resultList.length,
     failed,
     llmReviewed,
     retryableLeft,
     withIssues: resultList.filter((r) => r.issues.length > 0).length,
-    results: resultList,
+    validationSummary: {
+      pass: resultList.filter((r) => r.validationStatus === "PASS").length,
+      review: resultList.filter((r) => r.validationStatus === "REVIEW").length,
+      fail: resultList.filter((r) => r.validationStatus === "FAIL").length,
+    },
+    results: resultList.map((r) => ({
+      ...r,
+      codes: [...new Set(r.issues.map((i) => i.code).filter(Boolean))],
+      applied: applyFixes ? fixedRows.get(r.fileName) : undefined,
+    })),
   };
   writeFileSync(outArg, JSON.stringify(payload, null, 2));
 
   console.log(`\nReport: ${outArg}`);
   console.log(
-    `Reviewed: ${resultList.length}, LLM OK: ${llmReviewed}, retryable left: ${retryableLeft}, API errors: ${failed}`,
+    `Reviewed: ${resultList.length}, LLM OK: ${llmReviewed}, PASS/REVIEW/FAIL: ${payload.validationSummary.pass}/${payload.validationSummary.review}/${payload.validationSummary.fail}, API errors: ${failed}`,
   );
 
   const flagged = resultList.filter((r) => r.issues.some((i) => i.severity === "high"));
   if (flagged.length) {
     console.log("\nHigh-severity flags:");
     for (const row of flagged) {
-      console.log(`\n  ${row.fileName}`);
+      console.log(`\n  ${row.fileName} [${row.validationStatus}]`);
       for (const issue of row.issues.filter((i) => i.severity === "high")) {
-        console.log(`    [${issue.field}] ${issue.extracted} → ${issue.suggested || "?"} — ${issue.reason}`);
+        const code = issue.code ? `${issue.code} ` : "";
+        console.log(`    [${issue.field}] ${code}${issue.extracted} → ${issue.suggested || "?"} — ${issue.reason}`);
+      }
+    }
+  }
+
+  if (applyFixes && fixedRows.size) {
+    console.log("\nApplied fixes sample:");
+    for (const [fileName, bundle] of fixedRows) {
+      if (!bundle.fixes.length) continue;
+      console.log(`\n  ${fileName}`);
+      for (const fix of bundle.fixes) {
+        console.log(`    ${fix.field}: "${fix.from}" → "${fix.to}"`);
       }
     }
   }

@@ -13,6 +13,8 @@ export const emptyStore = (): StoreShape => ({
   strategy: null,
   seeded: false,
   audit: [],
+  processingBatchCounter: 0,
+  fileHashes: {},
 });
 
 function blobStoreEnabled() {

@@ -1,3 +1,5 @@
+import { MISSING_FIELD } from "./nexus-field-values";
+
 const NAME_BAN =
   /banking|insurtech|fintech|digital|quality|control|agile|delivery|government|healthcare|tools|technologies|core skills|key achievements|azure|devops|selenium|python|java|summary|professional|experience|education|objective|degree|canal|finance|operations|customer|service|trade|leader|manager|officer|analyst|developer|engineer|banker|consultant|supervisor|director|accountant|specialist|coordinator|representative|administrator|executive|assistant|intern|trainee|graduate|bachelor|master|unknown|personal|results|driven|seeking|good|excellent|very|suez|bank|hotmail|gmail|outlook|yahoo|linkedin|resume|curriculum|delivering|delivered|proficient|conducted|conducting|storytelling|training|sessions|supporting|support|centers|centres|crm|handling|ensuring|collaborat|developing|maintaining|providing|skilled|experienced|qualified|knowledge|expertise|proficiency|fluent|successful|effective|efficient|accomplished|innovative|creative|strategic|capable|responsible|motivated|dedicated|dynamic|proven|ability|capabilities|negotiat|communicat|implement|coordinat|facilitat|organiz|prepar|analyz|monitor|supervis|demonstrat|participat|assist|perform|execut|design|build|improv|optim|streamlin|present|report|plan|schedul|review|process|resolv|identif|evaluat|recommend|establish|strengthen|enhanc|leverag|utiliz|payable|receivable|full-cycle|full cycle|manage full|banque du caire|arab african|national bank of egypt|first abu dhabi|kantar|ipsos/i;
 
@@ -756,7 +758,7 @@ export function pickBestPersonName(
   });
 
   if (bestName) return bestName;
-  return "Unknown Candidate";
+  return MISSING_FIELD;
 }
 
 export function candidateKeys(name: string, email?: string): string[] {

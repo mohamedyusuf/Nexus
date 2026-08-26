@@ -13,7 +13,7 @@ import {
   employeeFieldsFromAnalysis,
 } from "../src/lib/cv-analysis";
 import { extractTextFromPath } from "../src/lib/cv-file-extract";
-import { isAiReviewEnabled, reviewAndFixExtraction, toExtractionAiReview } from "../src/lib/extraction-review";
+import { isAiReviewEnabled, reviewAndFixExtraction, toExtractionAiReview, parserProvenanceFromMetadata } from "../src/lib/extraction-review";
 import type { ExtractionAiReview } from "../src/lib/extraction-shared";
 import { loadEnvLocal } from "../src/lib/load-env-local";
 import { candidateKeys } from "../src/lib/person-name";
@@ -103,8 +103,14 @@ async function main() {
           fileName: file,
           cvText: text,
           row: analysis.extraction,
+          extractionMetadata: analysis.extractionMetadata,
         });
-        extractionReview = toExtractionAiReview(reviewed.review, reviewed.fixes, reviewed.reviewPasses);
+        extractionReview = toExtractionAiReview(
+          reviewed.review,
+          reviewed.fixes,
+          reviewed.reviewPasses,
+          parserProvenanceFromMetadata(analysis.extractionMetadata),
+        );
         if (reviewed.fixes.length) {
           analysis = analysisWithExtraction(analysis, reviewed.row, text, file);
         }

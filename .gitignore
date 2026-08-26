@@ -20,3 +20,5 @@ Test for Joe copy/
 *.zip
 *.pdf
 *.docx
+.vercel
+.env*

@@ -1,4 +1,5 @@
 import type { ExtractionAiReview, ExtractionRow } from "./extraction-shared";
+import type { ExtractionMetadata } from "./nexus-extraction-meta";
 
 export const DEPARTMENTS = [
   "Retail Banking",
@@ -125,6 +126,8 @@ export interface Employee {
   analysis: AnalysisResult;
   extraction: ExtractionRow;
   extractionReview?: ExtractionAiReview;
+  /** v3 parser metadata: provenance, training pipeline, employment timeline, validation codes */
+  extractionMetadata?: ExtractionMetadata;
   createdAt: string;
   updatedAt: string;
 }
@@ -193,6 +196,9 @@ export interface SourceAuditEntry {
   candidateName?: string;
   duplicateOf?: string;
   reason?: string;
+  processingBatch?: number;
+  notes?: string;
+  fileHash?: string;
 }
 
 export interface StoreShape {
@@ -201,4 +207,6 @@ export interface StoreShape {
   strategy: BankStrategy | null;
   seeded: boolean;
   audit: SourceAuditEntry[];
+  processingBatchCounter?: number;
+  fileHashes?: Record<string, string>;
 }

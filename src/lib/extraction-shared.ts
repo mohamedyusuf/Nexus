@@ -1,27 +1,22 @@
 /** Client-safe extraction types and constants (no server/Node dependencies). */
 
-/** Reference date for years-of-experience calculations (9 July 2026). */
-export const EXTRACTION_REFERENCE_DATE = "2026-07-09";
-export const EXTRACTION_REFERENCE_LABEL = "July 9, 2026";
+import { getExtractionRunDate, NEXUS_DEPARTMENTS } from "./nexus-extraction-spec";
 
-/** Allowed department values for the extraction sheet. */
-export const EXTRACTION_DEPARTMENTS = [
-  "Retail",
-  "Branches",
-  "SMEs",
-  "Finance",
-  "HR",
-  "Risk",
-  "Compliance",
-  "Marketing",
-  "Information Technology",
-  "Quality Assurance",
-  "Treasury",
-  "Research",
-  "Public Affairs",
-  "Credit",
-  "N/A",
-] as const;
+/** @deprecated Use getExtractionRunDate() — run date is dynamic per v3 spec. */
+export function extractionReferenceDate(): { date: string; label: string } {
+  const { iso, label } = getExtractionRunDate();
+  return { date: iso, label };
+}
+
+/** Dynamic run date at call time (v3). */
+export { getExtractionRunDate };
+
+/** Back-compat static snapshot — prefer getExtractionRunDate() in new code. */
+export const EXTRACTION_REFERENCE_DATE = getExtractionRunDate().iso;
+export const EXTRACTION_REFERENCE_LABEL = getExtractionRunDate().label;
+
+/** Allowed department values for the extraction sheet (v3 taxonomy). */
+export const EXTRACTION_DEPARTMENTS = NEXUS_DEPARTMENTS;
 
 export type ExtractionDepartment = (typeof EXTRACTION_DEPARTMENTS)[number];
 
@@ -46,24 +41,38 @@ export type ExtractionAiReview = {
   llmReviewed: boolean;
   fixesApplied: number;
   reviewPasses?: number;
+  validationStatus?: "PASS" | "REVIEW" | "FAIL";
+  validationCodes?: string[];
   fixes: ExtractionAiFix[];
   issues?: Array<{
     field: string;
     severity: string;
+    code?: string;
     extracted: string;
     suggested: string;
     reason: string;
   }>;
   notes?: string;
   modelUsed?: string;
+  provenance?: Partial<Record<keyof ExtractionRow, ExtractionFieldProvenance>>;
+};
+
+export type ExtractionFieldProvenance = {
+  rawValue?: string;
+  normalizedValue?: string;
+  sourceSection?: string;
+  confidence?: number;
+  validationFlags?: string[];
 };
 
 /** User-facing label when AI review did not complete. */
 export function aiReviewStatusLabel(review?: ExtractionAiReview | null): string {
   if (!review) return "Not reviewed";
+  if (review.validationStatus === "FAIL") return `FAIL — ${review.validationCodes?.join(", ") || "validation failed"}`;
+  if (review.validationStatus === "REVIEW") return `REVIEW — ${review.fixesApplied ? `${review.fixesApplied} fix(es)` : "needs review"}`;
   if (review.llmReviewed) {
-    if (!review.fixesApplied) return "OK — no corrections needed";
-    return `${review.fixesApplied} correction(s)`;
+    if (!review.fixesApplied) return review.validationStatus === "PASS" ? "PASS — no corrections needed" : "OK — no corrections needed";
+    return `${review.fixesApplied} correction(s) [${review.validationStatus ?? "PASS"}]`;
   }
   const reason = review.issues?.find((i) => i.field === "general")?.reason ?? review.notes ?? "";
   if (/no usage left|usage limit|quota|billing|credits? exhausted/i.test(reason)) {
@@ -96,11 +105,11 @@ export const EXTRACTION_BATCH_SIZE = 15;
 
 export const EXTRACTION_HEADERS = [
   "Name",
-  "Current/Most Recent Bank or Employer",
+  "Current / Most Recent Bank",
   "Department",
   "Position",
-  "Total Years of Professional Experience",
-  "Training Programs & Certifications",
+  "Years of Experience",
+  "Training Programs",
 ] as const;
 
 export const EXTRACTION_DISPLAY_HEADERS: { label: string; full: string; key: keyof ExtractionRow }[] = [

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { downloadExtractionExcel, fetchExtraction, ensureSeeded } from "@/lib/client";
 import { readExtractionCache, clearExtractionCache } from "@/lib/extraction-cache";
 import { aiReviewStatusLabel, type ExtractionRowWithReview } from "@/lib/extraction-shared";
-import { EXTRACTION_BATCH_SIZE, EXTRACTION_DISPLAY_HEADERS, EXTRACTION_REFERENCE_LABEL, splitTrainingItems } from "@/lib/extraction-shared";
+import { EXTRACTION_BATCH_SIZE, EXTRACTION_DISPLAY_HEADERS, getExtractionRunDate, splitTrainingItems } from "@/lib/extraction-shared";
 import type { SourceAuditEntry } from "@/lib/types";
 import { PageHeader } from "@/components/ui";
 
@@ -109,6 +109,7 @@ export default function ExtractionPage() {
   const remaining = Math.max(0, rows.length - start - visible.length);
   const audit = data?.audit ?? [];
   const skipped = data?.skipped ?? [];
+  const runDateLabel = getExtractionRunDate().label;
 
   return (
     <div>
@@ -120,7 +121,7 @@ export default function ExtractionPage() {
             ? "Showing extraction data saved in your browser (Vercel server storage is not configured). Add BLOB_READ_WRITE_TOKEN on Vercel for shared persistence."
             : data?.persistence === "memory"
               ? "Server has no persistent storage — upload CVs again or configure Vercel Blob (BLOB_READ_WRITE_TOKEN)."
-              : `Specialized Recruitment & Talent Analyst extract as of ${EXTRACTION_REFERENCE_LABEL}. AI review enforces full-time years (no internships), bank/employer mapping, department categories, and certifications-only training. Unique profiles shown ${EXTRACTION_BATCH_SIZE} at a time.`
+              : `Nexus v3 extraction as of ${runDateLabel}. AI review validates field boundaries (name, employer, position, department, years, training). Unique profiles shown ${EXTRACTION_BATCH_SIZE} at a time.`
         }
         actions={
           <button

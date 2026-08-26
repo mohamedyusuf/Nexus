@@ -1,5 +1,7 @@
 import { SKILL_TAXONOMY } from "./framework";
-import { EXPERIENCE_AS_OF, buildExtraction, extractYearsOfExperience } from "./extraction";
+import { experienceAsOf, isMissingField, MISSING_FIELD } from "./nexus-field-values";
+import { buildExtractionWithMeta, extractYearsOfExperience } from "./extraction";
+import type { ExtractionMetadata } from "./nexus-extraction-meta";
 import type { ExtractionRow } from "./extraction-shared";
 import { cleanPersonName, isIdToken, isLikelyPersonName, isRejectedNameCandidate, nameFromEmailLocal, normalizeNameLine, pickBestPersonName } from "./person-name";
 import type { Department, Seniority, SkillScore } from "./types";
@@ -19,6 +21,7 @@ export interface ParsedCv {
   languages: string[];
   skills: SkillScore[];
   extraction?: ExtractionRow;
+  extractionMetadata?: ExtractionMetadata;
 }
 
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
@@ -56,7 +59,7 @@ function inferYears(text: string): number {
   const ranges = [...text.matchAll(YEAR_RANGE_RE)].map((r) => Number(r[1])).filter((y) => y >= 2000);
   if (ranges.length) {
     const start = Math.min(...ranges);
-    return Math.min(Math.max(EXPERIENCE_AS_OF.getFullYear() - start, 1), 25);
+    return Math.min(Math.max(experienceAsOf().getFullYear() - start, 1), 25);
   }
   return 2;
 }
@@ -253,14 +256,14 @@ export function parseCvText(text: string): ParsedCv {
     skills: extractSkills(text),
     extraction: {
       name: identity.name,
-      employer: role.currentEmployer || "N/A",
+      employer: role.currentEmployer || MISSING_FIELD,
       department: role.department,
       position: role.currentTitle,
       years: `${yearsExperience.toFixed(1)} Years`,
-      training: "N/A",
+      training: MISSING_FIELD,
     },
   };
-  parsed.extraction = buildExtraction({
+  const built = buildExtractionWithMeta({
     name: parsed.name,
     currentTitle: parsed.currentTitle,
     currentEmployer: parsed.currentEmployer,
@@ -269,9 +272,11 @@ export function parseCvText(text: string): ParsedCv {
     certifications: parsed.certifications,
     rawText: text,
   });
+  parsed.extraction = built.row;
+  parsed.extractionMetadata = built.meta;
   parsed.name = parsed.extraction.name;
-  parsed.currentEmployer = parsed.extraction.employer === "N/A" ? parsed.currentEmployer : parsed.extraction.employer;
-  parsed.currentTitle = parsed.extraction.position === "N/A" ? parsed.currentTitle : parsed.extraction.position;
+  parsed.currentEmployer = isMissingField(parsed.extraction.employer) ? parsed.currentEmployer : parsed.extraction.employer;
+  parsed.currentTitle = isMissingField(parsed.extraction.position) ? parsed.currentTitle : parsed.extraction.position;
   parsed.yearsExperience = Number(parsed.extraction.years.replace(/[^\d.]/g, "")) || parsed.yearsExperience;
   return parsed;
 }

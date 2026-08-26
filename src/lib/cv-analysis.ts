@@ -1,5 +1,7 @@
 import { analyzeParsedCv, prepareAnalysisProfile } from "./analyzer";
+import { isMissingField } from "./nexus-field-values";
 import { buildExtraction, type ExtractionRow } from "./extraction";
+import type { ExtractionMetadata } from "./nexus-extraction-meta";
 import { inferPersonName, parseCvText, type ParsedCv } from "./parser";
 import { cleanPersonName, isLikelyPersonName, nameFromEmailLocal, nameFromFileName, pickBestPersonName } from "./person-name";
 import type { AnalysisResult, Employee } from "./types";
@@ -8,6 +10,7 @@ export type CvAnalysisResult = {
   parsed: ParsedCv;
   extraction: ExtractionRow;
   analysis: AnalysisResult;
+  extractionMetadata?: ExtractionMetadata;
 };
 
 export function preferValidSheetName(
@@ -17,7 +20,7 @@ export function preferValidSheetName(
   fileName?: string,
 ): string {
   const fromSheet = cleanPersonName(extraction.name);
-  if (isLikelyPersonName(fromSheet) && !/^unknown candidate$/i.test(fromSheet)) {
+  if (isLikelyPersonName(fromSheet) && !isMissingField(fromSheet)) {
     return fromSheet;
   }
   return canonicalCandidateName(extraction, parsed, rawText, fileName);
@@ -34,8 +37,8 @@ export function canonicalCandidateName(
   const fromSheet = cleanPersonName(extraction.name);
   if (
     isLikelyPersonName(fromSheet) &&
-    !/^unknown candidate$/i.test(fromSheet) &&
-    (/^unknown candidate$/i.test(resolved) || !isLikelyPersonName(resolved))
+    !isMissingField(fromSheet) &&
+    (isMissingField(resolved) || !isLikelyPersonName(resolved))
   ) {
     return fromSheet;
   }
@@ -93,8 +96,8 @@ export function analyzeCvFromText(text: string): CvAnalysisResult {
     ...parsed,
     name: candidateName,
     extraction: { ...extraction, name: candidateName },
-    currentEmployer: extraction.employer === "N/A" ? parsed.currentEmployer : extraction.employer,
-    currentTitle: extraction.position === "N/A" ? parsed.currentTitle : extraction.position,
+    currentEmployer: isMissingField(extraction.employer) ? parsed.currentEmployer : extraction.employer,
+    currentTitle: isMissingField(extraction.position) ? parsed.currentTitle : extraction.position,
     yearsExperience: Number(extraction.years.replace(/[^\d.]/g, "")) || parsed.yearsExperience,
   };
 
@@ -102,6 +105,7 @@ export function analyzeCvFromText(text: string): CvAnalysisResult {
     parsed: synced,
     extraction: synced.extraction!,
     analysis: analyzeParsedCv(synced),
+    extractionMetadata: parsed.extractionMetadata,
   };
 }
 
@@ -118,8 +122,8 @@ export function analysisWithExtraction(
     ...result.parsed,
     name: candidateName,
     extraction: syncedExtraction,
-    currentEmployer: syncedExtraction.employer === "N/A" ? result.parsed.currentEmployer : syncedExtraction.employer,
-    currentTitle: syncedExtraction.position === "N/A" ? result.parsed.currentTitle : syncedExtraction.position,
+    currentEmployer: isMissingField(syncedExtraction.employer) ? result.parsed.currentEmployer : syncedExtraction.employer,
+    currentTitle: isMissingField(syncedExtraction.position) ? result.parsed.currentTitle : syncedExtraction.position,
     yearsExperience: Number(syncedExtraction.years.replace(/[^\d.]/g, "")) || result.parsed.yearsExperience,
   };
 
@@ -127,6 +131,7 @@ export function analysisWithExtraction(
     parsed: synced,
     extraction: syncedExtraction,
     analysis: analyzeParsedCv(synced),
+    extractionMetadata: result.extractionMetadata,
   };
 }
 
@@ -146,8 +151,8 @@ function employeeToParsedCv(emp: Employee): ParsedCv {
     email: emp.email,
     phone: emp.phone,
     location: emp.location,
-    currentTitle: extraction.position !== "N/A" ? extraction.position : emp.currentTitle,
-    currentEmployer: extraction.employer !== "N/A" ? extraction.employer : emp.currentEmployer,
+    currentTitle: isMissingField(extraction.position) ? emp.currentTitle : extraction.position,
+    currentEmployer: isMissingField(extraction.employer) ? emp.currentEmployer : extraction.employer,
     department: emp.department,
     seniority: emp.seniority,
     yearsExperience: emp.yearsExperience,
@@ -252,5 +257,6 @@ export function employeeFieldsFromAnalysis(
     skills: parsed.skills,
     analysis,
     extraction: { ...extraction, name },
+    extractionMetadata: result.extractionMetadata ?? parsed.extractionMetadata,
   };
 }

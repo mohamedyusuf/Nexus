@@ -1,4 +1,5 @@
 import { programFor, ROLES, SENIORITY_RANK, SKILL_TAXONOMY, type RoleDef } from "./framework";
+import { isMissingField } from "./nexus-field-values";
 import type {
   AnalysisResult,
   CareerPlan,
@@ -240,7 +241,7 @@ function scoreRole(cv: ParsedCv, role: RoleDef): RoleFit {
           : 0;
   score += yearsBoost;
 
-  if (cv.extraction?.position && cv.extraction.position !== "N/A") {
+  if (cv.extraction?.position && !isMissingField(cv.extraction.position)) {
     score += Math.min(8, Math.round(titleOverlap(cv.extraction.position, role.title) / 2));
   }
 

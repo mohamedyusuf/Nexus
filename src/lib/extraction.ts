@@ -1,5 +1,28 @@
 import { cleanPersonName, isLikelyPersonName, nameFromEmailLocal, pickBestPersonName } from "./person-name";
 import type { ExtractionRow } from "./extraction-shared";
+import {
+  classifyTrainingItem,
+  deriveMetadataValidationStatus,
+  emptyExtractionMetadata,
+  fieldProvenance,
+  type ClassifiedTrainingItem,
+  type EmploymentInterval,
+  type ExtractionMetadata,
+} from "./nexus-extraction-meta";
+import { ENGLISH_TRAINING_PATTERN, getExtractionRunDate } from "./nexus-extraction-spec";
+import {
+  detectCvSections,
+  extractExplicitDepartment,
+  sectionLabel,
+} from "./nexus-section-parser";
+import {
+  experienceAsOf,
+  formatExperienceYears,
+  isMissingField,
+  MISSING_FIELD,
+  normalizeDepartmentOutput,
+  UNABLE_TO_CALCULATE_EXPERIENCE,
+} from "./nexus-field-values";
 
 export type { ExtractionRow } from "./extraction-shared";
 export {
@@ -166,8 +189,8 @@ function unique(items: string[]) {
   return out;
 }
 
-/** Talent-analyst as-of date for all tenure calculations. */
-export const EXPERIENCE_AS_OF = new Date(2026, 6, 9);
+/** Dynamic run date for tenure — use experienceAsOf() at call time (v3). */
+export { experienceAsOf } from "./nexus-field-values";
 
 const TITLE_RE =
   /\b(manager|officer|analyst|engineer|specialist|team leader|tech lead|head|director|representative|coordinator|teller|accountant|tester|developer|consultant|associate|supervisor|banker|architect|creator|designer|planner|advisor|dispatcher|trainee|intern|sales|processor|avp|assistant vice president|vice president|vp|generalist|section head|relationship manager|service representative|installment manager|graphic designer|motion graphic|business developer|call center|personal banker|bancassurance|insurance planner|cards portfolio|cash management|gtb|government relations|digital payments|product development|wealth relationship|premier wealth|private banking|crm|operations manager|general accountant|direct sales|reels creator|customer service|human resources|hr coordinator|admin assistant|stock manager|accounts|mis analyst|collection officer|credit officer|portfolio manager|team leader)\b/i;
@@ -257,7 +280,7 @@ const CERT_VERB =
 const PROFESSIONAL_ISSUER =
   /egyptian banking institute|\bebi\b|cisi|coursera|udemy|datacamp|udacity|\bedx\b|global knowledge|yat\b|financial regulatory|fra\b|libf|pmi\b|isaca|isc2/i;
 
-function parseDateToken(token: string | undefined | null, asOf = EXPERIENCE_AS_OF): Date | null {
+function parseDateToken(token: string | undefined | null, asOf = experienceAsOf()): Date | null {
   if (!token) return null;
   const t = token.trim().replace(/,/g, " ").replace(/[()]/g, "").replace(/\.$/, "");
   if (/^(present|current|now|till now|till date|to date|recent|ongoing)$/i.test(t)) return asOf;
@@ -345,8 +368,88 @@ function isNonWorkExperienceSnippet(snippet: string): boolean {
   return false;
 }
 
+function collectWorkIntervals(text: string): { start: number; end: number; snippet: string }[] {
+  const normalized = normalizeCvText(text);
+  const body = experienceBlock(normalized);
+  const intervals: { start: number; end: number; snippet: string }[] = [];
+
+  if (body.trim().length <= 40) return intervals;
+
+  for (const match of body.matchAll(RANGE_RE)) {
+    const idx = match.index ?? 0;
+    const start = parseDateToken(match[1]);
+    const end = parseDateToken(match[2]);
+    if (!start || !end || end.getTime() < start.getTime()) continue;
+    const snippet = experienceSnippet(body, idx, match[0].length);
+    if (isNonWorkExperienceSnippet(snippet)) continue;
+    intervals.push({ start: start.getTime(), end: end.getTime(), snippet });
+  }
+
+  const fromToRe =
+    /\bfrom\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s*\d{4}|\d{4})\s+(?:to|till|until)\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s*\d{4}|\d{4}|present|current|now|till now|to date)/gi;
+  for (const match of body.matchAll(fromToRe)) {
+    addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), parseDateToken(match[2]));
+  }
+
+  const mmYyyyRangeRe = /\b(\d{1,2}\s*\/\s*\d{4})\s*[–—-]\s*(\d{1,2}\s*\/\s*\d{4}|present|current|now)\b/gi;
+  for (const match of body.matchAll(mmYyyyRangeRe)) {
+    addWorkInterval(
+      intervals,
+      body,
+      match.index ?? 0,
+      match[0].length,
+      parseDateToken(match[1].replace(/\s+/g, "")),
+      parseDateToken(match[2].replace(/\s+/g, "")),
+    );
+  }
+
+  const monthRangeRe =
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{4})\s*[–—-]\s*(?:(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*(\d{4})|(present|current|now))\b/gi;
+  for (const match of body.matchAll(monthRangeRe)) {
+    const idx = match.index ?? 0;
+    const start = parseDateToken(`${match[1]} ${match[2]}`);
+    const end = match[4] ? parseDateToken(`${match[3]} ${match[4]}`) : parseDateToken(match[3] ?? "present");
+    addWorkInterval(intervals, body, idx, match[0].length, start, end);
+  }
+
+  const tillPresentRe =
+    /\b((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4})\s+till\s+(?:present|now|current)\b/gi;
+  for (const match of body.matchAll(tillPresentRe)) {
+    addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), experienceAsOf());
+  }
+
+  const tillMonthRe =
+    /\b((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4})\s+till\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*\d{4})\b/gi;
+  for (const match of body.matchAll(tillMonthRe)) {
+    addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), parseDateToken(match[2]));
+  }
+
+  const startingTillRe =
+    /\b(?:starting\s+)?((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4}|\d{2}\/\d{4})\s+till\s+(?:now|present|current)\b/gi;
+  for (const match of body.matchAll(startingTillRe)) {
+    addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), experienceAsOf());
+  }
+
+  const fromTillRe =
+    /\bfrom\s+\(?(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{1,2}\s*\/\s*\d{4}|\d{4})\)?\s+(?:till\s+(?:now|present|current)|present|current|now)\b/gi;
+  for (const match of body.matchAll(fromTillRe)) {
+    addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1].replace(/\s+/g, "")), experienceAsOf());
+  }
+
+  const sectorTillRe = /\b(?:from|)\s*(\d{4})\s+(?:till|to)\s+(?:now|present|current)\b/gi;
+  for (const match of body.matchAll(sectorTillRe)) {
+    const idx = match.index ?? 0;
+    const snippet = experienceSnippet(body, idx, match[0].length);
+    if (!/(?:sector|national bank|banking|product development|mortgage|auto loan)/i.test(snippet)) continue;
+    if (isNonWorkExperienceSnippet(snippet)) continue;
+    addWorkInterval(intervals, body, idx, match[0].length, parseDateToken(match[1]), experienceAsOf());
+  }
+
+  return intervals;
+}
+
 function addWorkInterval(
-  intervals: { start: number; end: number }[],
+  intervals: { start: number; end: number; snippet?: string }[],
   body: string,
   idx: number,
   matchLen: number,
@@ -354,8 +457,75 @@ function addWorkInterval(
   end: Date | null,
 ) {
   if (!start || !end || end.getTime() < start.getTime()) return;
-  if (isNonWorkExperienceSnippet(experienceSnippet(body, idx, matchLen))) return;
-  intervals.push({ start: start.getTime(), end: end.getTime() });
+  const snippet = experienceSnippet(body, idx, matchLen);
+  if (isNonWorkExperienceSnippet(snippet)) return;
+  intervals.push({ start: start.getTime(), end: end.getTime(), snippet });
+}
+
+export type EmploymentTimelineResult = {
+  years: number;
+  calculable: boolean;
+  intervals: EmploymentInterval[];
+  overlappingEmploymentDetected: boolean;
+  overlapMonthsRemoved: number;
+};
+
+export function analyzeEmploymentTimeline(text: string, fallback = 0): EmploymentTimelineResult {
+  const normalized = normalizeCvText(text);
+  const rawIntervals = collectWorkIntervals(text);
+  const rawMs = rawIntervals.reduce((sum, i) => sum + Math.max(0, i.end - i.start), 0);
+  const mergedYears = mergeIntervals(rawIntervals.map((i) => ({ start: i.start, end: i.end })));
+  const mergedMs = mergedYears * 365.25 * 24 * 60 * 60 * 1000;
+  const overlapMs = Math.max(0, rawMs - mergedMs);
+  const overlapMonthsRemoved = Math.round((overlapMs / (30.44 * 24 * 60 * 60 * 1000)) * 10) / 10;
+  const overlappingEmploymentDetected = overlapMonthsRemoved >= 1 && rawIntervals.length >= 2;
+
+  const employmentIntervals: EmploymentInterval[] = rawIntervals.map((i) => ({
+    startIso: new Date(i.start).toISOString().slice(0, 10),
+    endIso: new Date(i.end).toISOString().slice(0, 10),
+    qualifying: true,
+    sourceSnippet: i.snippet?.slice(0, 200),
+  }));
+
+  let years = 0;
+  let calculable = false;
+
+  if (mergedYears > 0) {
+    calculable = true;
+    const rounded = Math.max(0.1, Math.round(mergedYears * 10) / 10);
+    const stated = [...normalized.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*years?(?:\s+in|\s+of)?\s+professional(?:\s+(?:experience|banking|qa|quality|leadership))?/gi)]
+      .map((m) => Number(m[1]))
+      .filter((n) => n >= 0.1 && n < 45);
+    if (stated.length) {
+      const best = Math.max(...stated);
+      years = Math.abs(best - rounded) <= 2.5 ? Math.round(best * 10) / 10 : Math.min(rounded, 35);
+    } else {
+      years = Math.min(rounded, 35);
+    }
+  } else {
+    const stated = [...normalized.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*years?(?:\s+in|\s+of)?\s+professional(?:\s+(?:experience|banking|qa|quality|leadership))?/gi)]
+      .map((m) => Number(m[1]))
+      .filter((n) => n >= 0.1 && n < 45);
+    if (stated.length) {
+      calculable = true;
+      years = Math.round(Math.max(...stated) * 10) / 10;
+    } else if (fallback > 0) {
+      calculable = true;
+      years = Math.round(fallback * 10) / 10;
+    }
+  }
+
+  return {
+    years,
+    calculable,
+    intervals: employmentIntervals,
+    overlappingEmploymentDetected,
+    overlapMonthsRemoved: overlappingEmploymentDetected ? overlapMonthsRemoved : 0,
+  };
+}
+
+export function extractYearsOfExperience(text: string, fallback = 0): number {
+  return analyzeEmploymentTimeline(text, fallback).years;
 }
 
 type EducationWindow = { startYear: number; endYear: number; graduationYears: number[] };
@@ -373,11 +543,11 @@ function extractEducationWindow(text: string): EducationWindow {
     ...hay.matchAll(/\b(20\d{2}|19\d{2})\s*(?:-\s*(?:present|now|current))?\s*(?:$|\)|,|\n)/gi),
   ]
     .map((m) => Number(m[1]))
-    .filter((y) => y >= 1985 && y <= EXPERIENCE_AS_OF.getFullYear() + 1);
+    .filter((y) => y >= 1985 && y <= experienceAsOf().getFullYear() + 1);
 
   const allYears = [...hay.matchAll(/\b(19|20)\d{2}\b/g)]
     .map((m) => Number(m[0]))
-    .filter((y) => y >= 1985 && y <= EXPERIENCE_AS_OF.getFullYear() + 2);
+    .filter((y) => y >= 1985 && y <= experienceAsOf().getFullYear() + 2);
 
   const grad = graduationYears.length ? Math.max(...graduationYears) : allYears.length ? Math.max(...allYears) : 0;
   const startYear = allYears.length ? Math.min(...allYears) : grad ? grad - 4 : 0;
@@ -411,102 +581,8 @@ function isCollegeEraCourse(item: string, window: EducationWindow): boolean {
   return false;
 }
 
-export function extractYearsOfExperience(text: string, fallback = 0): number {
-  const normalized = normalizeCvText(text);
-  const body = experienceBlock(normalized);
-  const intervals: { start: number; end: number }[] = [];
-
-  if (body.trim().length > 40) {
-    for (const match of body.matchAll(RANGE_RE)) {
-      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), parseDateToken(match[2]));
-    }
-
-    const fromToRe =
-      /\bfrom\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s*\d{4}|\d{4})\s+(?:to|till|until)\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s*\d{4}|\d{4}|present|current|now|till now|to date)/gi;
-    for (const match of body.matchAll(fromToRe)) {
-      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), parseDateToken(match[2]));
-    }
-
-    const mmYyyyRangeRe = /\b(\d{1,2}\s*\/\s*\d{4})\s*[–—-]\s*(\d{1,2}\s*\/\s*\d{4}|present|current|now)\b/gi;
-    for (const match of body.matchAll(mmYyyyRangeRe)) {
-      addWorkInterval(
-        intervals,
-        body,
-        match.index ?? 0,
-        match[0].length,
-        parseDateToken(match[1].replace(/\s+/g, "")),
-        parseDateToken(match[2].replace(/\s+/g, "")),
-      );
-    }
-
-    const monthRangeRe =
-      /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{4})\s*[–—-]\s*(?:(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*(\d{4})|(present|current|now))\b/gi;
-    for (const match of body.matchAll(monthRangeRe)) {
-      const start = parseDateToken(`${match[1]} ${match[2]}`);
-      const end = match[4] ? parseDateToken(`${match[3]} ${match[4]}`) : parseDateToken(match[3] ?? "present");
-      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, start, end);
-    }
-
-    const tillPresentRe =
-      /\b((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4})\s+till\s+(?:present|now|current)\b/gi;
-    for (const match of body.matchAll(tillPresentRe)) {
-      const start = parseDateToken(match[1]);
-      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, start, EXPERIENCE_AS_OF);
-    }
-
-    const tillMonthRe =
-      /\b((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4})\s+till\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*\d{4})\b/gi;
-    for (const match of body.matchAll(tillMonthRe)) {
-      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), parseDateToken(match[2]));
-    }
-
-    const startingTillRe =
-      /\b(?:starting\s+)?((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4}|\d{2}\/\d{4})\s+till\s+(?:now|present|current)\b/gi;
-    for (const match of body.matchAll(startingTillRe)) {
-      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, parseDateToken(match[1]), EXPERIENCE_AS_OF);
-    }
-
-    const fromTillRe =
-      /\bfrom\s+\(?(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{1,2}\s*\/\s*\d{4}|\d{4})\)?\s+(?:till\s+(?:now|present|current)|present|current|now)\b/gi;
-    for (const match of body.matchAll(fromTillRe)) {
-      const start = parseDateToken(match[1].replace(/\s+/g, ""));
-      addWorkInterval(intervals, body, match.index ?? 0, match[0].length, start, EXPERIENCE_AS_OF);
-    }
-
-    const sectorTillRe = /\b(?:from|)\s*(\d{4})\s+(?:till|to)\s+(?:now|present|current)\b/gi;
-    for (const match of body.matchAll(sectorTillRe)) {
-      const idx = match.index ?? 0;
-      const snippet = experienceSnippet(body, idx, match[0].length);
-      if (!/(?:sector|national bank|banking|product development|mortgage|auto loan)/i.test(snippet)) continue;
-      if (isNonWorkExperienceSnippet(snippet)) continue;
-      const start = parseDateToken(match[1]);
-      addWorkInterval(intervals, body, idx, match[0].length, start, EXPERIENCE_AS_OF);
-    }
-  }
-
-  const summed = mergeIntervals(intervals);
-  if (summed > 0) {
-    const rounded = Math.max(0.1, Math.round(summed * 10) / 10);
-    const stated = [...normalized.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*years?(?:\s+in|\s+of)?\s+professional(?:\s+(?:experience|banking|qa|quality|leadership))?/gi)]
-      .map((m) => Number(m[1]))
-      .filter((n) => n >= 0.1 && n < 45);
-    if (stated.length) {
-      const best = Math.max(...stated);
-      if (Math.abs(best - rounded) <= 2.5) return Math.round(best * 10) / 10;
-    }
-    return Math.min(rounded, 35);
-  }
-
-  const stated = [...normalized.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*years?(?:\s+in|\s+of)?\s+professional(?:\s+(?:experience|banking|qa|quality|leadership))?/gi)]
-    .map((m) => Number(m[1]))
-    .filter((n) => n >= 0.1 && n < 45);
-  if (stated.length) return Math.round(Math.max(...stated) * 10) / 10;
-  return Math.round((fallback || 0) * 10) / 10;
-}
-
-export function formatYears(years: number): string {
-  if (!years) return "0.0 Years";
-  return `${years.toFixed(1)} Years`;
+export function formatYears(years: number, calculable = true): string {
+  return formatExperienceYears(years, calculable);
 }
 
 const MONTH_NAME =
@@ -949,7 +1025,7 @@ function parseRoleDatesFromContext(hay: string): {
     );
     if (tillPresent) {
       startDate = parseDateToken(tillPresent[1]);
-      endDate = EXPERIENCE_AS_OF;
+      endDate = experienceAsOf();
       isPresent = true;
     }
   }
@@ -964,7 +1040,7 @@ function parseRoleDatesFromContext(hay: string): {
   }
 
   if (startDate && !endDate) {
-    endDate = isPresent ? EXPERIENCE_AS_OF : startDate;
+    endDate = isPresent ? experienceAsOf() : startDate;
   }
   if (endDate && startDate && endDate.getTime() < startDate.getTime()) {
     endDate = null;
@@ -990,7 +1066,7 @@ function enrichRolesWithDates(text: string, roles: ParsedExperienceRole[]): Pars
 
 function roleEndMs(role: ParsedExperienceRole): number {
   if (role.endDate) return role.endDate.getTime();
-  if (role.isPresent) return EXPERIENCE_AS_OF.getTime();
+  if (role.isPresent) return experienceAsOf().getTime();
   if (role.startDate) return role.startDate.getTime();
   return 0;
 }
@@ -1653,7 +1729,7 @@ function employerFromPresentRole(block: string): string | null {
 }
 
 function isBadEmployerGuess(company: string): boolean {
-  if (!company || company === "N/A") return true;
+  if (!company || isMissingField(company)) return true;
   if (/mohy|abo el ezz|mohandessin|profile|experience|teamwork|●/i.test(company)) return true;
   if (/,\s*(?:cairo|giza|alexandria|egypt)\b/i.test(company)) return true;
   if (!COMPANY_HINT.test(company) && !pickKnownEmployer(company)) return true;
@@ -1717,7 +1793,7 @@ export function extractEmployer(text: string, fallback?: string): string {
 
   const fb = fallback?.trim();
   if (fb && isLikelyEmployer(fb)) return cleanCompany(fb);
-  return "N/A";
+  return MISSING_FIELD;
 }
 
 function normalizeEmployer(name: string): string {
@@ -1793,59 +1869,86 @@ export function extractPosition(text: string, fallback?: string): string {
     const title = pickTitle(normalizeCvText(fallback.trim()));
     if (title && isValidJobTitle(title)) return title;
   }
-  return fallback?.trim() || "N/A";
+  return fallback?.trim() || MISSING_FIELD;
 }
 
-export function extractSheetDepartment(text: string, position: string, fallback?: string): string {
+export type DepartmentResolution = {
+  department: string;
+  explicit?: string;
+  basis: ExtractionMetadata["departmentClassificationBasis"];
+  confidence: number;
+};
+
+export function resolveSheetDepartment(text: string, position: string, fallback?: string): DepartmentResolution {
+  const explicit = extractExplicitDepartment(text);
+  if (explicit) {
+    const normalized = normalizeDepartmentOutput(explicit);
+    if (!isMissingField(normalized)) {
+      return { department: normalized, explicit, basis: "explicit_unit", confidence: 0.92 };
+    }
+  }
+
   const pos = position.toLowerCase();
   const block = experienceBlock(normalizeCvText(text)).slice(0, 900).toLowerCase();
   const hay = `${pos} ${block}`;
 
   if (/marketing|reels creator|social media|content creator|digital marketing|motion graphic|business developer/.test(pos)) {
-    return "Marketing";
+    return { department: "Marketing", basis: "title_keyword", confidence: 0.82 };
   }
-  if (/public affairs|government relations/.test(pos)) return "Public Affairs";
+  if (/public affairs|government relations/.test(pos)) return { department: "Public Affairs", basis: "title_keyword", confidence: 0.82 };
   if (/call center|branch manager|branch operations|\bteller\b|customer service representative|\bcashier\b|platinum customer service|assist team/.test(pos)) {
-    return "Branches";
+    return { department: "Branches", basis: "title_keyword", confidence: 0.84 };
   }
-  if (/\bsmes?\b|corporate banking|premier relationship|elite relationship|relationship manager/.test(pos)) return "SMEs";
+  if (/\bsmes?\b|corporate banking|premier relationship|elite relationship|relationship manager/.test(pos)) {
+    return { department: "SMEs", basis: "title_keyword", confidence: 0.84 };
+  }
   if (/credit card|private banking|bancassurance|sales representative|insurance specialist|staff sales|senior sales|personal banker|insurance planner|cards portfolio|head of cards|digital payments|product development specialist|installment manager|wealth relationship|premier wealth|retail banking officer|sales officer|digital branch|\bavp\b/i.test(pos)) {
-    return "Retail";
+    return { department: "Retail", basis: "title_keyword", confidence: 0.84 };
   }
   if (/operational risk|risk management|risk analyst|conduct risk|governance, risk|compliance manager|\bgrc\b|crm & operations/.test(pos)) {
-    return "Risk";
+    return { department: "Risk", basis: "title_keyword", confidence: 0.84 };
   }
   if (/human resources|\bhr\b|recruitment|payroll specialist/.test(pos) && /accountant|accounts receivable|treasury/.test(pos)) {
-    return "HR";
+    return { department: "HR", basis: "title_keyword", confidence: 0.78 };
   }
-  if (/human resources|\bhr\b|recruitment|payroll specialist/.test(pos) && !/accountant/.test(pos)) return "HR";
+  if (/human resources|\bhr\b|recruitment|payroll specialist/.test(pos) && !/accountant/.test(pos)) {
+    return { department: "HR", basis: "title_keyword", confidence: 0.84 };
+  }
   if (/accountant|accounting|financial reporting|treasurer|section head|head of finance|finance manager|gtb|cash management|general accountant|direct sales officer/.test(pos)) {
-    return "Finance";
+    return { department: "Finance", basis: "title_keyword", confidence: 0.84 };
   }
   if (/business intelligence|\bbi\b|data analyst|data engineer|machine learning|software developer/.test(pos)) {
-    return "Information Technology";
+    return { department: "IT", basis: "title_keyword", confidence: 0.84 };
   }
-  if (/compliance|\baml\b|\bkyc\b|sanctions/.test(pos)) return "Compliance";
-  if (/admin assistant|stock manager/.test(pos)) return "HR";
-  if (/market research|economic research|growth research|market insights/.test(pos)) return "Research";
-  if (/quality|test engineer|\bqa\b|\bqc\b|software tester/.test(pos)) return "Quality Assurance";
-  if (/treasury/.test(pos)) return "Treasury";
-  if (/\bsmes?\b|corporate banking/.test(hay)) return "SMEs";
-  if (/branch manager|branch operations|\bteller\b/.test(hay)) return "Branches";
-  if (/retail|bancassurance|credit card/.test(hay)) return "Retail";
-  if (/operational risk|risk management|governance/.test(hay)) return "Risk";
-  if (/recruitment|human resources/.test(hay)) return "HR";
-  if (/accountant|accounting|finance|section head/.test(hay)) return "Finance";
-  if (/marketing|social media/.test(hay)) return "Marketing";
-  if (fallback === "Corporate & SME Banking") return "SMEs";
-  if (fallback === "Retail Banking") return "Retail";
-  if (fallback === "Credit Risk") return "Credit";
-  if (fallback === "Human Resources") return "HR";
-  if (fallback === "Finance & Accounting") return "Finance";
-  if (fallback === "Data & Analytics") return "Research";
-  if (fallback === "Compliance & AML") return "Compliance";
-  if (fallback === "Digital Banking") return "Retail";
-  return fallback || "N/A";
+  if (/compliance|\baml\b|\bkyc\b|sanctions/.test(pos)) return { department: "Compliance", basis: "title_keyword", confidence: 0.84 };
+  if (/admin assistant|stock manager/.test(pos)) return { department: "HR", basis: "title_keyword", confidence: 0.78 };
+  if (/market research|economic research|growth research|market insights/.test(pos)) return { department: "Research", basis: "title_keyword", confidence: 0.8 };
+  if (/quality|test engineer|\bqa\b|\bqc\b|software tester/.test(pos)) return { department: "Quality Assurance", basis: "title_keyword", confidence: 0.86 };
+  if (/treasury/.test(pos)) return { department: "Treasury", basis: "title_keyword", confidence: 0.84 };
+  if (/\bsmes?\b|corporate banking/.test(hay)) return { department: "SMEs", basis: "employer_context", confidence: 0.72 };
+  if (/branch manager|branch operations|\bteller\b/.test(hay)) return { department: "Branches", basis: "employer_context", confidence: 0.72 };
+  if (/retail|bancassurance|credit card/.test(hay)) return { department: "Retail", basis: "employer_context", confidence: 0.72 };
+  if (/operational risk|risk management|governance/.test(hay)) return { department: "Risk", basis: "employer_context", confidence: 0.72 };
+  if (/recruitment|human resources/.test(hay)) return { department: "HR", basis: "employer_context", confidence: 0.72 };
+  if (/accountant|accounting|finance|section head/.test(hay)) return { department: "Finance", basis: "employer_context", confidence: 0.72 };
+  if (/marketing|social media/.test(hay)) return { department: "Marketing", basis: "employer_context", confidence: 0.72 };
+  if (fallback === "Corporate & SME Banking") return { department: "SMEs", basis: "inferred", confidence: 0.65 };
+  if (fallback === "Retail Banking") return { department: "Retail", basis: "inferred", confidence: 0.65 };
+  if (fallback === "Credit Risk") return { department: "Credit", basis: "inferred", confidence: 0.65 };
+  if (fallback === "Human Resources") return { department: "HR", basis: "inferred", confidence: 0.65 };
+  if (fallback === "Finance & Accounting") return { department: "Finance", basis: "inferred", confidence: 0.65 };
+  if (fallback === "Data & Analytics") return { department: "Research", basis: "inferred", confidence: 0.65 };
+  if (fallback === "Compliance & AML") return { department: "Compliance", basis: "inferred", confidence: 0.65 };
+  if (fallback === "Digital Banking") return { department: "Retail", basis: "inferred", confidence: 0.65 };
+  return {
+    department: normalizeDepartmentOutput(fallback || MISSING_FIELD),
+    basis: fallback ? "inferred" : "inferred",
+    confidence: fallback ? 0.55 : 0.35,
+  };
+}
+
+export function extractSheetDepartment(text: string, position: string, fallback?: string): string {
+  return resolveSheetDepartment(text, position, fallback).department;
 }
 
 function looksLikeJobLine(line: string): boolean {
@@ -1897,6 +2000,7 @@ function isJunkTrainingLine(cleaned: string): boolean {
 
 function isProfessionalCertItem(cleaned: string, fromSection = false, eduWindow?: EducationWindow): boolean {
   if (INTERNSHIP_TRAINING.test(cleaned)) return false;
+  if (ENGLISH_TRAINING_PATTERN.test(cleaned)) return false;
   if (/\btraining for employment\b|\btfe\b/i.test(cleaned) && !KNOWN_CREDENTIAL.test(cleaned)) return false;
   if (/\bstudy only\b/i.test(cleaned)) return false;
   if (eduWindow && isCollegeEraCourse(cleaned, eduWindow)) return false;
@@ -1908,10 +2012,7 @@ function isProfessionalCertItem(cleaned: string, fromSection = false, eduWindow?
   if (/\b(university|faculty)\b/i.test(cleaned) && /diploma/i.test(cleaned) && !CERT_VERB.test(cleaned) && !KNOWN_CREDENTIAL.test(cleaned)) {
     return false;
   }
-  if (/\b(english|arabic|french|german|ielts|toefl)\b/i.test(cleaned) && !CERT_VERB.test(cleaned) && !KNOWN_CREDENTIAL.test(cleaned) && !/\b(course|training|certificate)\b/i.test(cleaned)) {
-    return false;
-  }
-  if (/\benglish course\b/i.test(cleaned) && /\b(auc|american university)\b/i.test(cleaned) && !CERT_VERB.test(cleaned)) {
+  if (/\b(english|arabic|french|german|ielts|toefl)\b/i.test(cleaned) && !KNOWN_CREDENTIAL.test(cleaned) && !/\b(cma|cfa|frm|pmp|acca)\b/i.test(cleaned)) {
     return false;
   }
   if (/\badvanced excel\b/i.test(cleaned) && /\b(cairo university|faculty)\b/i.test(cleaned)) return false;
@@ -1928,8 +2029,7 @@ function isProfessionalCertItem(cleaned: string, fromSection = false, eduWindow?
     return cleaned.length >= 8 && cleaned.length <= 160;
   }
   if (/\b(anti-?money laundering|\baml\b).{0,40}(certificate|certification|course)\b/i.test(cleaned)) return true;
-  if (/\begyptian banking institute|\bebi\b|\bauc\b|\bi-score\b|\bberlitz\b|\bamideast\b|\bglobal\b/i.test(cleaned) && !INTERNSHIP_TRAINING.test(cleaned)) {
-    if (/^english training\b/i.test(cleaned) && cleaned.length > 80) return true;
+  if (/\begyptian banking institute|\bebi\b|\bauc\b|\bi-score\b|\bamideast\b|\bglobal\b/i.test(cleaned) && !INTERNSHIP_TRAINING.test(cleaned)) {
     if (/^python programming\b|^intermediate excel\b|^retail credit risk\b/i.test(cleaned)) return true;
   }
   if (PROFESSIONAL_ISSUER.test(cleaned) && (CERT_VERB.test(cleaned) || /\b(course|workshop|diploma)\b/i.test(cleaned) || KNOWN_CREDENTIAL.test(cleaned))) {
@@ -1946,7 +2046,7 @@ function isProfessionalCertItem(cleaned: string, fromSection = false, eduWindow?
   if (/^(retail credit risk|python programming|intermediate excel|operational risk management|negotiation|i-score)/i.test(cleaned)) {
     return true;
   }
-  if (/\b(auc|ebi|i-score|berlitz|amideast|global knowledge|quest|cae)\b/i.test(cleaned) && /[-–—]/.test(cleaned)) return true;
+  if (/\b(auc|ebi|i-score|amideast|global knowledge|quest|cae)\b/i.test(cleaned) && /[-–—]/.test(cleaned) && !ENGLISH_TRAINING_PATTERN.test(cleaned)) return true;
   if (/\b(hp life|hp-life|customer experience|financial inclusion|cib foundation)\b/i.test(cleaned)) return true;
   if (/\b(completed|awarded|recognized)\b/i.test(cleaned) && /\b(course|training|analysis|taxation|carnegie|berlitz|institute)\b/i.test(cleaned)) {
     return true;
@@ -2045,7 +2145,11 @@ function dedupeTrainingItems(items: string[]): string[] {
   return out;
 }
 
-export function extractTraining(text: string, certifications: string[] = [], recentEmployer?: string): string {
+export function extractTrainingWithMeta(
+  text: string,
+  certifications: string[] = [],
+  recentEmployer?: string,
+): { final: string; rawAll: string[]; classified: ClassifiedTrainingItem[] } {
   const normalized = normalizeCvText(text);
   const eduWindow = extractEducationWindow(normalized);
   const chunks: { item: string; fromSection: boolean }[] = certifications
@@ -2113,15 +2217,105 @@ export function extractTraining(text: string, certifications: string[] = [], rec
     }
   }
 
-  const cleaned = dedupeTrainingItems(
-    unique(
-      chunks
-        .map(({ item, fromSection }) => formatTrainingItem(item, recentEmployer, fromSection, eduWindow))
-        .filter((s): s is string => Boolean(s)),
+  const formatted = unique(
+    chunks
+      .map(({ item, fromSection }) => formatTrainingItem(item, recentEmployer, fromSection, eduWindow))
+      .filter((s): s is string => Boolean(s)),
+  );
+  const rawAll = dedupeTrainingItems(formatted);
+  const classified = rawAll.map((name) => classifyTrainingItem(name));
+  const includedNames = dedupeTrainingItems(classified.filter((c) => c.includedInFinal).map((c) => c.name)).slice(0, 40);
+  const final = includedNames.length ? includedNames.join("; ") : MISSING_FIELD;
+  return { final, rawAll, classified };
+}
+
+export function extractTraining(text: string, certifications: string[] = [], recentEmployer?: string): string {
+  return extractTrainingWithMeta(text, certifications, recentEmployer).final;
+}
+
+export function buildExtractionWithMeta(input: {
+  name: string;
+  currentTitle?: string;
+  currentEmployer?: string;
+  department?: string;
+  yearsExperience?: number;
+  certifications?: string[];
+  rawText?: string;
+}): { row: ExtractionRow; meta: ExtractionMetadata } {
+  const runDate = getExtractionRunDate().iso;
+  const meta = emptyExtractionMetadata(runDate);
+  const text = normalizeCvText(input.rawText || `${input.name} ${input.currentTitle ?? ""} ${input.currentEmployer ?? ""}`);
+  const sections = detectCvSections(text);
+  meta.sectionsDetected = sections.map((s) => sectionLabel(s.section));
+
+  const position = extractPosition(text, input.currentTitle);
+  const employer = extractEmployer(text, input.currentEmployer);
+  const timeline = analyzeEmploymentTimeline(text, input.yearsExperience ?? 0);
+  const years = timeline.calculable ? formatYears(timeline.years, true) : UNABLE_TO_CALCULATE_EXPERIENCE;
+  const cleaned = cleanPersonName(input.name);
+  const emailMatch = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
+  const name = pickBestPersonName(
+    [isLikelyPersonName(cleaned) ? cleaned : null, nameFromEmailLocal(emailMatch), cleaned, input.name],
+    ["stored", "email", "stored", "fallback"],
+  );
+  const dept = resolveSheetDepartment(text, position, input.department);
+  const trainingMeta = extractTrainingWithMeta(text, input.certifications, isMissingField(employer) ? undefined : employer);
+
+  meta.trainingRawAll = trainingMeta.rawAll;
+  meta.trainingClassified = trainingMeta.classified;
+  meta.trainingFinal = trainingMeta.final;
+  meta.employmentIntervals = timeline.intervals;
+  meta.overlappingEmploymentDetected = timeline.overlappingEmploymentDetected;
+  meta.overlapMonthsRemoved = timeline.overlapMonthsRemoved;
+  meta.experienceCalculable = timeline.calculable;
+  meta.explicitDepartment = dept.explicit;
+  meta.departmentClassificationBasis = dept.basis;
+  meta.departmentConfidence = dept.confidence;
+
+  meta.fields = {
+    name: fieldProvenance("header", input.name, name, isLikelyPersonName(name) ? 0.88 : 0.45, name),
+    employer: fieldProvenance("experience", input.currentEmployer ?? "", employer, isMissingField(employer) ? 0.35 : 0.82, employer),
+    department: fieldProvenance(
+      dept.basis === "explicit_unit" ? "experience" : "inferred",
+      dept.explicit ?? input.department ?? "",
+      dept.department,
+      dept.confidence,
+      dept.explicit,
     ),
-  ).slice(0, 40);
-  if (!cleaned.length) return "N/A";
-  return cleaned.join("; ");
+    position: fieldProvenance("experience", input.currentTitle ?? "", position, isMissingField(position) ? 0.4 : 0.8, position),
+    years: fieldProvenance(
+      "experience",
+      String(input.yearsExperience ?? ""),
+      years,
+      timeline.calculable ? 0.85 : 0.4,
+      undefined,
+      timeline.overlappingEmploymentDetected ? ["E011_OVERLAPPING_EXPERIENCE"] : undefined,
+    ),
+    training: fieldProvenance(
+      "training",
+      trainingMeta.rawAll.join("; "),
+      trainingMeta.final,
+      trainingMeta.final === MISSING_FIELD ? 0.35 : 0.78,
+      trainingMeta.final.slice(0, 200),
+    ),
+  };
+
+  const codes: string[] = [];
+  if (timeline.overlappingEmploymentDetected) codes.push("E011_OVERLAPPING_EXPERIENCE");
+  if (!timeline.calculable && years === UNABLE_TO_CALCULATE_EXPERIENCE) codes.push("E010_EXPERIENCE_DATE_CONFLICT");
+  if (dept.confidence < 0.6 && !isMissingField(dept.department)) codes.push("E009_LOW_DEPARTMENT_CONFIDENCE");
+  meta.validationCodes = codes;
+  meta.validationStatus = deriveMetadataValidationStatus(codes);
+
+  const row: ExtractionRow = {
+    name,
+    employer,
+    department: dept.department,
+    position,
+    years,
+    training: trainingMeta.final,
+  };
+  return { row, meta };
 }
 
 export function buildExtraction(input: {
@@ -2133,24 +2327,7 @@ export function buildExtraction(input: {
   certifications?: string[];
   rawText?: string;
 }): ExtractionRow {
-  const text = normalizeCvText(input.rawText || `${input.name} ${input.currentTitle ?? ""} ${input.currentEmployer ?? ""}`);
-  const position = extractPosition(text, input.currentTitle);
-  const employer = extractEmployer(text, input.currentEmployer);
-  const years = extractYearsOfExperience(text, input.yearsExperience ?? 0);
-  const cleaned = cleanPersonName(input.name);
-  const emailMatch = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
-  const name = pickBestPersonName(
-    [isLikelyPersonName(cleaned) ? cleaned : null, nameFromEmailLocal(emailMatch), cleaned, input.name],
-    ["stored", "email", "stored", "fallback"],
-  );
-  return {
-    name,
-    employer,
-    department: extractSheetDepartment(text, position, input.department),
-    position,
-    years: formatYears(years),
-    training: extractTraining(text, input.certifications, employer === "N/A" ? undefined : employer),
-  };
+  return buildExtractionWithMeta(input).row;
 }
 
 export function extractionToSheetRow(row: ExtractionRow): string[] {

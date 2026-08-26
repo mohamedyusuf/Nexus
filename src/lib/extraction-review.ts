@@ -1,20 +1,18 @@
 import type { ExtractionAiReview, ExtractionRow } from "./extraction-shared";
 import { isOpenRouterConfigured, openRouterApiKey } from "./openrouter-env";
-import { EXTRACTION_DEPARTMENTS, EXTRACTION_REFERENCE_DATE, EXTRACTION_REFERENCE_LABEL } from "./extraction-shared";
+import type { ExtractionMetadata } from "./nexus-extraction-meta";
+import { MISSING_FIELD, normalizeDepartment, NEXUS_DEPARTMENTS, UNABLE_TO_CALCULATE_EXPERIENCE } from "./nexus-extraction-spec";
+import { deriveValidationStatus, nexusHeuristicIssues, type NexusReviewIssue } from "./nexus-review-heuristics";
+import { buildNexusReviewSystemPrompt, buildNexusReviewUserPrompt } from "./nexus-review-prompt";
 import { isLikelyPersonName } from "./person-name";
 
-export type ExtractionReviewIssue = {
-  field: keyof ExtractionRow | "general";
-  severity: "high" | "medium" | "low";
-  extracted: string;
-  suggested: string;
-  reason: string;
-};
+export type ExtractionReviewIssue = NexusReviewIssue;
 
 export type ExtractionReviewResult = {
   fileName: string;
   overallOk: boolean;
   confidence: number;
+  validationStatus?: "PASS" | "REVIEW" | "FAIL";
   issues: ExtractionReviewIssue[];
   notes: string;
   llmReviewed?: boolean;
@@ -25,54 +23,7 @@ export type ExtractionReviewResult = {
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 
-const SYSTEM_PROMPT = `Role: You are a Specialized Recruitment and Talent Analyst for NEXUS TNA (banking HR).
-
-Task: QA-review LOCAL extraction output against the CV text and propose corrections ONLY when the CV clearly supports them.
-
-Reference date: ${EXTRACTION_REFERENCE_LABEL} (${EXTRACTION_REFERENCE_DATE}). Use this date for ALL "Years of Experience" calculations. Treat Present/Current/Ongoing as ending on this date.
-
-Extraction columns (JSON field → sheet column):
-1. name → Name: Candidate's full name. NOT job titles, skills, section headings, or banking phrases (e.g. "Lending Eligibility", "Proficient In CRM").
-2. employer → Current/Most Recent Bank or Employer: Company from the most recent role by end date (prefer bank name when applicable).
-3. department → Department: Map to Retail, Branches, SMEs, or logical categories — Finance, HR, Risk, Compliance, Marketing, Information Technology, Quality Assurance, Treasury, Research, Public Affairs, Credit. Use N/A only if truly unmappable.
-4. position → Position: Most recent job title by end date. Exclude internships unless still current on the reference date.
-5. years → Total Years of Professional Experience: Sum of full-time professional roles only. EXCLUDE university internships, summer internships, trainee/placement periods, and academic study. Sum non-overlapping employment intervals to the reference date. Format as "X.X Years".
-6. training → Training Programs & Certifications: Professional certifications and accredited professional courses ONLY. EXCLUDE university degrees, faculty/college courses, internship trainings, and generic software skills (e.g. "Microsoft Office") unless explicitly listed as a named certification. Consolidate duplicate entries.
-
-Business logic:
-- Deduplication is handled upstream — do not flag duplicate files.
-- Consolidation: if training is tied to a dated employer period in the CV, keep that association in wording; otherwise consolidate under the most recent professional context.
-
-Severity guide:
-- high: wrong person name, wrong most-recent employer/bank, years off by >0.5 vs CV dates, degrees/university courses in training, internships counted in years
-- medium: department mis-map, wrong recent position, minor years drift, non-certification items in training
-- low: formatting, duplicate cert entries, optional polish
-
-Respond with JSON only (no markdown fences):
-{
-  "overallOk": boolean,
-  "confidence": number,
-  "issues": [
-    {
-      "field": "name|employer|department|position|years|training|general",
-      "severity": "high|medium|low",
-      "extracted": "current value",
-      "suggested": "corrected value or N/A if none",
-      "reason": "brief reason citing CV evidence"
-    }
-  ],
-  "notes": "optional summary"
-}`;
-
 const CRITICAL_ACCURACY_FIELDS: (keyof ExtractionRow)[] = ["name", "position", "department", "training", "employer"];
-
-const FOLLOWUP_PROMPT = `SECOND-PASS ACCURACY REVIEW — focus ONLY on fields that may still be wrong:
-- name: person's full legal name from CV header/email (NOT "Mr Amr", skills, or section titles)
-- position: most recent job title by end date on ${EXTRACTION_REFERENCE_LABEL}
-- department: Retail, Branches, SMEs, or correct banking category (role/function)
-- training: professional certifications ONLY — remove degrees, faculty courses, internship trainings, generic software skills
-
-If a field is already correct, do not flag it. If still wrong, provide a concrete suggested correction from the CV.`;
 
 const DEFAULT_MODEL = "qwen/qwen-2.5-7b-instruct";
 
@@ -136,107 +87,22 @@ function trimCvExcerpt(text: string, max = 6000): string {
   return `${head}\n\n[...]\n\n${exp}`.slice(0, max);
 }
 
-function heuristicIssues(fileName: string, row: ExtractionRow): ExtractionReviewIssue[] {
-  const issues: ExtractionReviewIssue[] = [];
-  if (!isLikelyPersonName(row.name)) {
-    issues.push({
-      field: "name",
-      severity: "high",
-      extracted: row.name,
-      suggested: "",
-      reason: "Extracted name looks like a skill phrase, section heading, or domain label — not a person name.",
-    });
-  }
-  if (/^(unknown candidate|n\/a)$/i.test(row.name.trim())) {
-    issues.push({
-      field: "name",
-      severity: "high",
-      extracted: row.name,
-      suggested: "",
-      reason: "No reliable person name was extracted from the CV header or email.",
-    });
-  }
-  if (/^(mr|mrs|ms|dr)\.?\s+\S+$/i.test(row.name.trim()) && row.name.trim().split(/\s+/).length <= 2) {
-    issues.push({
-      field: "name",
-      severity: "high",
-      extracted: row.name,
-      suggested: "",
-      reason: "Name appears incomplete (title + first name only) — full name required.",
-    });
-  }
-  if (row.years === "0.0 Years" || row.years === "0 Years") {
-    issues.push({
-      field: "years",
-      severity: "medium",
-      extracted: row.years,
-      suggested: "",
-      reason: "Zero years may indicate missing date ranges in the experience section.",
-    });
-  }
-  if (/fundamental of\b.*\bfaculty\b/i.test(row.training)) {
-    issues.push({
-      field: "training",
-      severity: "medium",
-      extracted: row.training,
-      suggested: "",
-      reason: "University/faculty coursework must not appear in Training Programs — certifications only.",
-    });
-  }
-  if (/\b(bachelor|master|b\.?sc|m\.?sc|degree|faculty of|university course|graduated)\b/i.test(row.training)) {
-    issues.push({
-      field: "training",
-      severity: "high",
-      extracted: row.training,
-      suggested: "",
-      reason: "Degrees and university courses belong in Education, not Training Programs.",
-    });
-  }
-  if (/\b(internship training|summer internship|trainee program|student internship)\b/i.test(row.training)) {
-    issues.push({
-      field: "training",
-      severity: "high",
-      extracted: row.training,
-      suggested: "",
-      reason: "Internship trainings must be excluded from professional certifications.",
-    });
-  }
-  if (/\bmicrosoft office\b/i.test(row.training) && !/\b(certified|certification|icdl)\b/i.test(row.training)) {
-    issues.push({
-      field: "training",
-      severity: "medium",
-      extracted: row.training,
-      suggested: "",
-      reason: "Generic software skills are not professional certifications unless explicitly certified.",
-    });
-  }
-  if (issues.length && fileName) {
-    /* keep fileName in closure for future heuristics */
-  }
-  return issues;
-}
-
 function parseReviewJson(raw: string): Omit<ExtractionReviewResult, "fileName"> | null {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
+  const parse = (data: Partial<ExtractionReviewResult>) => ({
+    overallOk: Boolean(data.overallOk),
+    confidence: typeof data.confidence === "number" ? data.confidence : 0.5,
+    validationStatus: data.validationStatus,
+    issues: Array.isArray(data.issues) ? data.issues : [],
+    notes: typeof data.notes === "string" ? data.notes : "",
+  });
   try {
-    const data = JSON.parse(cleaned) as Partial<ExtractionReviewResult>;
-    return {
-      overallOk: Boolean(data.overallOk),
-      confidence: typeof data.confidence === "number" ? data.confidence : 0.5,
-      issues: Array.isArray(data.issues) ? data.issues : [],
-      notes: typeof data.notes === "string" ? data.notes : "",
-    };
+    return parse(JSON.parse(cleaned) as Partial<ExtractionReviewResult>);
   } catch {
     const match = cleaned.match(/\{[\s\S]*\}/);
     if (!match) return null;
     try {
-      const data = JSON.parse(match[0]) as Partial<ExtractionReviewResult>;
-      return {
-        overallOk: Boolean(data.overallOk),
-        confidence: typeof data.confidence === "number" ? data.confidence : 0.5,
-        issues: Array.isArray(data.issues) ? data.issues : [],
-        notes: typeof data.notes === "string" ? data.notes : "",
-      };
+      return parse(JSON.parse(match[0]) as Partial<ExtractionReviewResult>);
     } catch {
       return null;
     }
@@ -304,7 +170,7 @@ async function sendOpenRouterChat(model: string, userPrompt: string): Promise<st
   const body: Record<string, unknown> = {
     model,
     messages: [
-      { role: "system", content: SYSTEM_PROMPT },
+      { role: "system", content: buildNexusReviewSystemPrompt() },
       { role: "user", content: userPrompt },
     ],
     temperature: 0.2,
@@ -429,41 +295,24 @@ export async function reviewExtraction(input: {
   model?: string;
   pass?: number;
   previousFixes?: AppliedExtractionFix[];
+  extractionMetadata?: ExtractionMetadata;
 }): Promise<ExtractionReviewResult> {
   const { model: defaultModel } = reviewConfig();
   const model = input.model ?? defaultModel;
-  const localIssues = heuristicIssues(input.fileName, input.row);
+  const localIssues = nexusHeuristicIssues(input.fileName, input.row, input.cvText, {
+    metadata: input.extractionMetadata,
+  });
   const pass = input.pass ?? 1;
 
-  const rowJson = JSON.stringify(
-    {
-      name: input.row.name,
-      employer: input.row.employer,
-      department: input.row.department,
-      position: input.row.position,
-      years: input.row.years,
-      training: input.row.training,
-    },
-    null,
-    2,
-  );
+  const rowJson = JSON.stringify(input.row, null, 2);
 
-  const followUp =
-    pass > 1
-      ? `\n\n${FOLLOWUP_PROMPT}\n\nFixes already applied:\n${JSON.stringify(input.previousFixes ?? [], null, 2)}\n`
-      : "";
-
-  const userPrompt = `File: ${input.fileName}
-Review pass: ${pass}
-Reference date for experience: ${EXTRACTION_REFERENCE_LABEL}
-
-CURRENT EXTRACTION (after ${pass > 1 ? "prior fixes" : "local parser"}):
-${rowJson}
-${followUp}
-CV TEXT (excerpt):
-${trimCvExcerpt(input.cvText)}
-
-Review every column against the talent-analyst rules. Propose fixes where the CV supports a correction. Return JSON only.`;
+  const userPrompt = buildNexusReviewUserPrompt({
+    fileName: input.fileName,
+    pass,
+    rowJson,
+    cvExcerpt: trimCvExcerpt(input.cvText),
+    previousFixesJson: pass > 1 ? JSON.stringify(input.previousFixes ?? [], null, 2) : undefined,
+  });
 
   let content = "";
   let modelUsed = model;
@@ -532,10 +381,16 @@ Review every column against the talent-analyst rules. Propose fixes where the CV
     if (!dup) mergedIssues.push(issue);
   }
 
+  const validationStatus =
+    parsed.validationStatus && ["PASS", "REVIEW", "FAIL"].includes(parsed.validationStatus)
+      ? parsed.validationStatus
+      : deriveValidationStatus(mergedIssues);
+
   return {
     fileName: input.fileName,
     overallOk: parsed.overallOk && mergedIssues.filter((i) => i.severity === "high").length === 0,
     confidence: parsed.confidence,
+    validationStatus,
     issues: mergedIssues,
     notes: parsed.notes ? `${parsed.notes} (model: ${modelUsed})` : `model: ${modelUsed}`,
     llmReviewed: true,
@@ -548,7 +403,7 @@ Review every column against the talent-analyst rules. Propose fixes where the CV
 /** @deprecated alias */
 export const reviewExtractionWithOpenRouter = reviewExtraction;
 
-const EXTRACTION_DEPARTMENT_SET = new Set<string>(EXTRACTION_DEPARTMENTS);
+const EXTRACTION_DEPARTMENT_SET = new Set<string>([...NEXUS_DEPARTMENTS, "N/A"]);
 
 export type AppliedExtractionFix = {
   field: keyof ExtractionRow;
@@ -559,6 +414,7 @@ export type AppliedExtractionFix = {
 };
 
 function normalizeYearsValue(value: string): string | null {
+  if (/unable to calculate/i.test(value)) return UNABLE_TO_CALCULATE_EXPERIENCE;
   const n = parseFloat(value.replace(/[^\d.]/g, ""));
   if (!Number.isFinite(n) || n < 0 || n > 60) return null;
   return `${n.toFixed(1)} Years`;
@@ -569,7 +425,7 @@ function normalizeSuggestedValue(field: keyof ExtractionRow, suggested: string):
   if (!trimmed || /^unknown$/i.test(trimmed)) return null;
 
   if (field === "training") {
-    if (/^none$/i.test(trimmed)) return "N/A";
+    if (/^none$/i.test(trimmed) || /^not mentioned$/i.test(trimmed)) return MISSING_FIELD;
     return trimmed.length >= 3 ? trimmed : null;
   }
 
@@ -578,10 +434,12 @@ function normalizeSuggestedValue(field: keyof ExtractionRow, suggested: string):
   if (field === "name") return isLikelyPersonName(trimmed) ? trimmed : null;
 
   if (field === "department") {
-    return EXTRACTION_DEPARTMENT_SET.has(trimmed) ? trimmed : null;
+    return normalizeDepartment(trimmed) ?? (EXTRACTION_DEPARTMENT_SET.has(trimmed) ? trimmed : null);
   }
 
-  if (/^n\/a$/i.test(trimmed)) return field === "employer" || field === "position" ? "N/A" : null;
+  if (/^n\/a$/i.test(trimmed) || /^not mentioned$/i.test(trimmed)) {
+    return field === "employer" || field === "position" || field === "training" ? MISSING_FIELD : null;
+  }
 
   return trimmed.length >= 2 && trimmed.length <= 240 ? trimmed : null;
 }
@@ -629,9 +487,10 @@ export function applyReviewFixes(
 }
 
 function trainingStillInvalid(training: string): boolean {
-  if (!training || /^n\/a$/i.test(training.trim())) return false;
+  if (!training || /^n\/a$/i.test(training.trim()) || /^not mentioned$/i.test(training.trim())) return false;
   if (/\b(bachelor|master|b\.?sc|m\.?sc|degree|faculty of|university course|graduated)\b/i.test(training)) return true;
   if (/\b(internship training|summer internship|trainee program)\b/i.test(training)) return true;
+  if (/\b(english course|ielts|cefr|berlitz|british council)\b/i.test(training)) return true;
   if (/\bmicrosoft office\b/i.test(training) && !/\b(certified|certification|icdl)\b/i.test(training)) return true;
   return false;
 }
@@ -679,6 +538,7 @@ export async function reviewAndFixExtraction(input: {
   cvText: string;
   row: ExtractionRow;
   model?: string;
+  extractionMetadata?: ExtractionMetadata;
 }): Promise<{
   row: ExtractionRow;
   review: ExtractionReviewResult;
@@ -719,15 +579,46 @@ export async function reviewAndFixExtraction(input: {
   };
 }
 
+export function parserProvenanceFromMetadata(meta?: ExtractionMetadata): ExtractionAiReview["provenance"] {
+  if (!meta?.fields) return undefined;
+  const out: NonNullable<ExtractionAiReview["provenance"]> = {};
+  for (const key of Object.keys(meta.fields) as (keyof ExtractionRow)[]) {
+    const prov = meta.fields[key];
+    if (!prov) continue;
+    out[key] = {
+      rawValue: prov.rawValue,
+      normalizedValue: prov.normalizedValue,
+      sourceSection: String(prov.sourceSection),
+      confidence: prov.confidence,
+      validationFlags: prov.validationFlags,
+    };
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function toExtractionAiReview(
   review: ExtractionReviewResult,
   fixes: AppliedExtractionFix[],
   reviewPasses = 1,
+  parserProvenance?: ExtractionAiReview["provenance"],
 ): ExtractionAiReview {
+  const codes = [...new Set(review.issues.map((i) => i.code).filter(Boolean))] as string[];
+  const provenance: ExtractionAiReview["provenance"] = { ...(parserProvenance ?? {}) };
+  for (const fix of fixes) {
+    provenance[fix.field] = {
+      rawValue: fix.from,
+      normalizedValue: fix.to,
+      confidence: fix.severity === "high" ? 0.95 : fix.severity === "medium" ? 0.75 : 0.6,
+      validationFlags: fix.reason ? [fix.reason] : [],
+    };
+  }
   return {
     llmReviewed: Boolean(review.llmReviewed),
     fixesApplied: fixes.length,
     reviewPasses,
+    validationStatus: review.validationStatus,
+    validationCodes: codes,
+    provenance: Object.keys(provenance).length ? provenance : undefined,
     fixes: fixes.map((fix) => ({
       field: fix.field,
       from: fix.from,
@@ -738,6 +629,7 @@ export function toExtractionAiReview(
     issues: review.issues.map((issue) => ({
       field: issue.field,
       severity: issue.severity,
+      code: issue.code,
       extracted: issue.extracted,
       suggested: issue.suggested,
       reason: issue.reason,
